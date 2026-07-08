@@ -45,8 +45,13 @@ hosts (host USB VBUS is unreliable in S3 sleep and gone at S5/off).
 - **Common ground** ties the rail GND to every host's USB GND (exactly what a
   hub does). Watch for ground loops only if machines sit on very different power
   circuits; USB isolators are available if ever needed.
-- **Budget:** ~20–50 mA per Pico + keyboard/trackball → well under 500 mA. Any
-  5 V brick handles it.
+- **Budget:** ~20–50 mA per Pico + keyboard/trackball → ~400–550 mA total. Use a
+  1–2 A source, not a 500 mA PC port.
+- **Sourcing the rail (practical):** feed it from the **reader's native USB**
+  (pin 40, VBUS) plugged into a **dedicated always-on charger** — that 5 V node
+  becomes the rail and fans out to the USB-A host socket and every emulator's
+  VSYS. **Never** power it from a host computer (a sleeping host would drop the
+  rail and kill all emulators). Full wiring + schematic in [wiring.md](wiring.md).
 
 > ⚠️ **Use genuine Raspberry Pi Pico boards — or a clone you have *verified*.**
 > This whole scheme depends on the on-board **VBUS→VSYS schottky (D1)**. Cheap
