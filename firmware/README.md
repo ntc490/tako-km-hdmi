@@ -52,8 +52,8 @@ Not yet: the **emulator** target (one per computer) and any HDMI-matrix hotkey.
 | `PIN_USB_DP` | 0 | PIO-USB D+ (D− = next pin) |
 | `BUS_TX_PIN` / `BUS_BAUD` | 8 / 1 Mbps | reader→emulator bus |
 | `HK_LEADER` | `HID_KEY_F24` | hotkey leader (map it in QMK); then digit 1..N |
-| `LIVE_TIMEOUT_MS` | 60 000 | idle-to-stop-ticks (keep-awake window) |
-| `TICK_PERIOD_MS` | 1500 | "live" tick cadence |
+| `LIVE_TIMEOUT_MS` | 300 000 | 5 min of no input → go idle / stop ticks |
+| `TICK_PERIOD_MS` | 30 000 | "live" tick cadence (30 s) |
 
 ## Notes / known trade-offs
 

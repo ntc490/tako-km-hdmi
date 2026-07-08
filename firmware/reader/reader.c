@@ -43,8 +43,9 @@
 // (UART0 / GP12-GP13 left free — reserved for a future HDMI-matrix hotkey.)
 
 // Keep-awake timing (see docs: activity-driven, sleeps when idle).
-#define LIVE_TIMEOUT_MS    60000      // idle this long with no input -> stop ticks
-#define TICK_PERIOD_MS     1500       // "live" tick cadence while live
+// TODO: make these runtime-configurable later.
+#define LIVE_TIMEOUT_MS    300000     // 5 min of no input -> go idle (stop ticks)
+#define TICK_PERIOD_MS     30000      // "live" tick cadence while live (30 s)
 
 // Hotkey: a leader key (map it in QMK to something inert like F24), then a
 // digit 1..N selects the host. Leader + digit are swallowed (not typed).

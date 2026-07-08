@@ -17,7 +17,7 @@ mid-task). One keyboard's activity now keeps your whole desk awake.
 
 - The **reader** holds a **`live` / `idle`** state, refreshed by **any input** it
   receives (real keys, trackball). While `live` it broadcasts a periodic
-  **"live" tick** (every 1–2 s).
+  **"live" tick** (every 30 s).
 - **Selected emulator:** forwards the reader's stream to its host — your real
   typing/mousing keeps the active host awake, nothing special needed.
 - **Non-selected emulators:** self-generate an inert keepalive (an unused key like
@@ -43,7 +43,7 @@ Tako itself later) — the box needs nothing extra for the base mode.
 
 ### Fail-safe (dead-man's switch)
 
-Emulators **time out** (~5 s, generous so one dropped tick ≠ a lock) if the "live"
+Emulators **time out** (~90 s — a couple of missed 30 s ticks, so one dropped tick ≠ a lock) if the "live"
 tick stops. So when input stops — you go idle (or leave, with a presence keyboard),
 or the reader hangs / loses power / the bus breaks — ticks stop, keepalives stop,
 and every host falls back to its own sleep/lock timer.
@@ -100,7 +100,7 @@ loop:
   parse keyboard report:
     if hotkey chord:        change active k; emit SET SW to matrix; (LED update in v2)
     else:                   send report to emulator[k]  (addr k)
-  every 1–2 s while (now - live-timer < LIVE_TIMEOUT):
+  every 30 s while (now - live-timer < LIVE_TIMEOUT):   // LIVE_TIMEOUT = 5 min
                             broadcast "live" tick (addr 0xFF)
 ```
 
