@@ -77,6 +77,11 @@ static void bus_send(uint8_t addr, uint8_t type, const uint8_t *payload, uint8_t
     uart_write_blocking(BUS_UART, f, 5u + len);
 }
 
+static void send_tick(void) {
+    uint8_t active = (uint8_t)active_host;   // tick doubles as the "who's selected" announce
+    bus_send(TAKO_ADDR_BROADCAST, TAKO_MSG_TICK, &active, 1);
+}
+
 static void switch_to_host(int k) {
     if (k < 0 || k >= N_HOSTS || k == active_host) return;
 
@@ -87,6 +92,7 @@ static void switch_to_host(int k) {
     bus_send((uint8_t)active_host, TAKO_MSG_MOUSE, zero_mouse, sizeof zero_mouse);
 
     active_host = k;
+    send_tick();   // tell emulators who's selected now — don't wait for the periodic tick
     // KM only. HDMI matrix routing is a separate, user-driven hotkey (future).
 }
 
@@ -171,7 +177,7 @@ static void app_loop(void) {
         // which lets every host fall to its own sleep/lock timer.
         bool live = (uint32_t)(now - last_input_ms) < LIVE_TIMEOUT_MS;
         if (live && (uint32_t)(now - last_tick_ms) >= TICK_PERIOD_MS) {
-            bus_send(TAKO_ADDR_BROADCAST, TAKO_MSG_TICK, NULL, 0);
+            send_tick();
             last_tick_ms = now;
         }
         gpio_put(LED_PIN, live);
@@ -231,5 +237,6 @@ int main(void) {
     multicore_launch_core1(core1_main);                       // USB host on core1
 
     last_input_ms = to_ms_since_boot(get_absolute_time());
+    send_tick();                                              // announce initial active host (0)
     app_loop();                                               // never returns
 }

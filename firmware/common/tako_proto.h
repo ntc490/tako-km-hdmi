@@ -18,7 +18,7 @@
 enum {
     TAKO_MSG_KBD   = 0x01,   // payload = keyboard report bytes (boot: 8 bytes)
     TAKO_MSG_MOUSE = 0x02,   // payload = mouse/trackball report bytes (raw)
-    TAKO_MSG_TICK  = 0x10,   // payload = none — the "live" heartbeat
+    TAKO_MSG_TICK  = 0x10,   // payload = [active_host_index] — "live" heartbeat + who's selected
 };
 
 static inline uint8_t tako_crc8(const uint8_t *d, uint32_t n) {

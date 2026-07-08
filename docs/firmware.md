@@ -62,7 +62,9 @@ Single UART wire, **reader → all emulators** (TX-only in v1). Address-framed:
 
 - `[addr][type][payload...]`
 - `addr = k` → the emulator for computer *k* (unicast: HID report to forward)
-- `addr = 0xFF` → broadcast (the "live" tick)
+- `addr = 0xFF` → broadcast (the "live" tick; **payload = active-host index**, so
+  the tick doubles as the "who's selected" announcement). Reader also sends an
+  immediate tick on every switch so selection is crisp.
 
 Message types (v1): **HID report** (to active `k`), **live tick** (broadcast).
 F13/F15 never travels the bus as its own message — it rides inside the forwarded
@@ -113,7 +115,7 @@ tud_suspend_cb  → host asleep/off (bus idle)
 tud_resume_cb   → host woke
 loop:
   on bus msg addr==me, type==report:  emit HID report to host   (selected mode)
-  on bus msg addr==0xFF, type==tick:  refresh live-timer
+  on bus msg addr==0xFF, type==tick:  refresh live-timer; selected = (payload == my strap addr)
   if NOT selected AND (now - live-timer < TICK_TIMEOUT):
         every K ms: emit inert keepalive (F13/F15 or 0-move mouse) to host
   if suspended AND have input to deliver:  tud_remote_wakeup()  (wakes S3 hosts)

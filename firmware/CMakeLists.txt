@@ -54,3 +54,28 @@ pico_enable_stdio_usb(reader 0)
 pico_enable_stdio_uart(reader 0)
 
 pico_add_extra_outputs(reader)           # reader.uf2 + .elf/.bin/.map
+
+# --- emulator (one firmware for all; address via strap pins) -----------------
+add_executable(emulator
+    emulator/emulator.c
+    emulator/usb_descriptors.c
+)
+
+target_include_directories(emulator PRIVATE
+    ${CMAKE_CURRENT_LIST_DIR}/emulator   # tusb_config.h
+    ${CMAKE_CURRENT_LIST_DIR}/common     # tako_proto.h
+)
+
+target_link_libraries(emulator PRIVATE
+    pico_stdlib
+    hardware_uart
+    hardware_gpio
+    tinyusb_device
+    tinyusb_board
+)
+
+# Native USB is the HID device to the host — not for stdio.
+pico_enable_stdio_usb(emulator 0)
+pico_enable_stdio_uart(emulator 0)
+
+pico_add_extra_outputs(emulator)         # emulator.uf2
