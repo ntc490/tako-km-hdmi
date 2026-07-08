@@ -1,0 +1,16 @@
+# build output
+firmware/build/
+build/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# editor droppings
+*~
+\#*\#
+.#*
+
+# local notes
+resume.txt

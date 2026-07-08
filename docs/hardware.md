@@ -1,0 +1,164 @@
+# Kodō — Hardware
+
+## System architecture
+
+```
+   real keyboard (Kubocho, QMK) ┐
+   real trackball (Ploopy Adept) ┘── USB hub ──► [ READER Pico ]
+                                                    │  │
+                                    UART bus (1 wire)│  │ UART0 → MAX3232 → HDMI matrix (RS-232)
+                                     reader TX → all │  │
+                        ┌──────────────┬─────────────┼──┴──────────┐
+                   [Emu Pico]     [Emu Pico]    [Emu Pico]     [Emu Pico]
+                    → Computer 1   → Computer 2  → Computer 3    → spare
+                   (native USB HID, always enumerated to its host)
+
+   All Picos share one external 5 V rail + common ground.
+```
+
+- **Reader Pico** — USB *host* for the real keyboard/trackball, hotkey brain,
+  bus master, and RS-232 driver for the matrix.
+- **Emulator Pico ×N** — each presents a keyboard+mouse to one computer and
+  stays enumerated forever (that's what makes switching instant).
+- **Bus** — a single UART wire (reader → all emulators), address-framed.
+- Total: **N + 1 Picos** for N computers.
+
+## Power architecture
+
+The hard rule: **never drive the inter-Pico bus into an unpowered MCU**
+(current back-feeds through the ESD clamp diodes → latch-up). So every Pico must
+be powered whenever the bus is active — which means power cannot come from the
+hosts (host USB VBUS is unreliable in S3 sleep and gone at S5/off).
+
+**Solution: one external 5 V rail powers all Picos**, independent of every host.
+
+- Use a solid **5.0–5.1 V** supply (a decent brick or powered hub).
+- Feed it to every Pico's **VSYS** (pin 39) and common **GND**.
+- Each emulator is a **self-powered USB device**: the host connects only for
+  data; the Pico is powered by the rail.
+- The Pico's **on-board VBUS→VSYS schottky (D1)** does the isolation for free:
+  with the rail holding VSYS at ~5 V, host VBUS (which reaches VSYS only through
+  D1, dropping to ~4.7 V) is out-competed and contributes nothing, so **no host
+  cross-feeds the rail**. D1's orientation also blocks any reverse flow, so you
+  **never back-feed a host** either. → *plain, unmodified USB cables; no VBUS
+  cut, no divider.*
+- **Common ground** ties the rail GND to every host's USB GND (exactly what a
+  hub does). Watch for ground loops only if machines sit on very different power
+  circuits; USB isolators are available if ever needed.
+- **Budget:** ~20–50 mA per Pico + keyboard/trackball → well under 500 mA. Any
+  5 V brick handles it.
+
+*Optional bulletproofing:* if your supply might sag below 5 V, add one schottky
+per Pico between the shared rail and that Pico's VSYS. Not needed with a decent
+brick.
+
+## Emulator node (one per computer)
+
+```
+   EXTERNAL 5V RAIL ──┬──────────────── +5V
+   COMMON GND ────────┼──┬───────────── GND
+                      │  │
+   ┌───────────────────┼──┼──────────────────────────────┐
+   │  EMULATOR PICO     │  │                               │
+   │   pin 39 VSYS ◄────┘  │      ← external 5 V           │
+   │   pin 38 GND  ◄───────┘      ← common ground          │
+   │                                                       │
+   │   micro-USB ═══════► HOST  (plain cable: VBUS,D+,D−,GND)
+   │      host VBUS → onboard D1 → VSYS (blocked by rail;   │
+   │      no cross-feed, no back-feed)                      │
+   │                                                        │
+   │   GP1 (pin 2, UART0 RX) ◄── reader TX (bus)            │
+   │   [GP0 (pin 1) reserved: future open-drain return TX]  │
+   └────────────────────────────────────────────────────────┘
+```
+
+| Pico pin | Net | Function |
+|---|---|---|
+| 39 VSYS / 38 GND | external 5 V / common GND | power |
+| micro-USB D+/D−/GND | to host (plain cable) | USB HID device |
+| GP1 (pin 2) | reader TX | bus in (listen) |
+| GP0 (pin 1) | — | *reserved* future return |
+
+**On the stock Pico (free):** USB device PHY + connector, software-gated D+
+pull-up (no external 1.5 kΩ needed), 5 V→3.3 V regulator, **D1 schottky (does the
+power isolation)**.
+**Extra per emulator:** a plain USB cable + one bus wire. *That's it — no
+resistors, no cable mods.*
+
+Host on/asleep/off state is learned in firmware from TinyUSB bus callbacks
+(`tud_mount_cb` / `tud_suspend_cb` / `tud_resume_cb`) — no VBUS-sense wiring.
+
+## Reader node (one total)
+
+```
+   EXTERNAL 5V RAIL ──┬────────────────────────────── +5V
+   COMMON GND ────────┼──┬─────────────────────────── GND
+   ┌───────────────────┼──┼───────────────────────────────────┐
+   │  READER PICO       │  │                                    │
+   │   pin 39 VSYS ◄────┘  │   pin 38 GND ◄─┘                   │
+   │                                                            │
+   │   PIO-USB HOST: GP0 (D+) ─┐ USB-A / HUB                    │
+   │                 GP1 (D−) ─┴─ VBUS=+5V,GND ─► Kubocho kbd    │
+   │                                            └─► Ploopy ball  │
+   │                                                            │
+   │   UART1 TX  GP8 ─────────────► ALL emulator RX (bus)        │
+   │   [UART1 RX GP9 reserved: future open-drain return in]      │
+   │                                                            │
+   │   UART0 TX  GP12 ─► MAX3232 T1IN ┐  MAX3232 module          │
+   │   UART0 RX  GP13 ◄─ MAX3232 R1OUT│  (RS-232, 115200 8N1)    │
+   │   3V3(pin36) ─► VCC ; GND ─► GND  │                         │
+   │                    MAX3232 T1OUT ─┴─► matrix "RX" pin        │
+   │                    MAX3232 R1IN  ◄───  matrix "TX" pin       │
+   │                    GND ───────────────► matrix "G"  pin      │
+   │                                                            │
+   │   GP25 ── onboard LED (status / active-host indicator)      │
+   └──────────────────────────────────────────────────────────────┘
+```
+
+| Pico pin | Net | Function |
+|---|---|---|
+| 39 VSYS / 38 GND | external 5 V / common GND | power |
+| GP0 / GP1 | PIO-USB D+/D− → hub → kbd+ball | USB **host** |
+| GP8 | UART1 TX → emulator bus | bus master out |
+| GP9 | — | *reserved* future return in |
+| GP12 / GP13 | UART0 TX/RX ↔ MAX3232 | matrix RS-232 |
+| 3V3 (pin 36) | MAX3232 VCC | shifter logic supply |
+| GP25 | onboard LED | status |
+
+**USB allocation:** PIO-USB = host for the keyboard/trackball (via a hub, since
+Pico-PIO-USB supports hubs); native USB left for power/programming/debug. Do
+**not** try to run the native port as a second host — the hub on the PIO port is
+the tested path.
+
+**Matrix side** (crossover, from the matrix's own labels): T1OUT → **RX**,
+R1IN ← **TX**, GND → **G**. Reading back (R1IN) is optional — only needed if the
+reader should `GET MP all` to stay stateless. See [hdmi-matrix.md](hdmi-matrix.md).
+
+**On the stock Pico (free):** native + PIO-USB host capability, two hardware
+UARTs, 3.3 V (pin 36) for the shifter logic, GPIOs.
+**Extra for the reader:**
+- 1× bus-powered USB hub (kbd + trackball → PIO-USB host)
+- USB-A socket/breakout for the PIO port; ~22 Ω series resistors on D+/D−
+  recommended (a ready-made "Pico USB host" adapter bundles this)
+- 1× MAX3232 breakout module (charge-pump caps included)
+
+## Bill of materials
+
+| Scope | Item | Qty | Notes |
+|---|---|---|---|
+| Shared | RP2040 board (Pico/clone) | N+1 | ~$1 clones |
+| Shared | 5.0–5.1 V supply | 1 | ≥500 mA brick / powered hub |
+| Shared | +5 V / GND bus, optional bulk cap | 1 | — |
+| Per emulator | plain USB cable to host | 1 | unmodified |
+| Per emulator | bus wire | 1 | — |
+| Reader | bus-powered USB hub | 1 | kbd + trackball |
+| Reader | USB-A socket + 2× ~22 Ω | 1 | or Pico USB-host adapter |
+| Reader | MAX3232 breakout | 1 | caps included |
+
+## Firmware-relevant hardware notes
+
+- **Pico-PIO-USB requires the system clock at 120 or 240 MHz** — set it early
+  (`set_sys_clock_khz(120000, true)`). Hard requirement for PIO USB timing.
+- The Kubocho is a composite QMK HID (NKRO + consumer/media keys); the emulator's
+  HID descriptor must match to preserve those — a boot-keyboard descriptor drops
+  NKRO/media. See [firmware.md](firmware.md).
