@@ -1,29 +1,45 @@
-# Kodō (鼓動)
+# Tako (蛸)
 
-> *heartbeat* — a DIY keyboard/mouse switch that keeps every machine alive.
+> *octopus* — one keyboard, many arms; a KM switch that reaches every machine at once.
 
-> **Name is provisional.** Working name **Kodō** (鼓動, "heartbeat"). Alternatives considered:
-> Tako (蛸, octopus — one brain, many tentacles), Hikyaku (飛脚, courier), Kaji (舵, helm), Banken (番犬, watchdog).
+> **Name:** **Tako** (蛸, "octopus") — one central body (the reader) with a tentacle
+> to every computer (the emulators). Other names considered: Kodō (鼓動, heartbeat),
+> Hikyaku (飛脚, courier), Kaji (舵, helm), Banken (番犬, watchdog).
 
 ## What it is
 
-Kodō is a hardware **KM switch** (keyboard + mouse, no video) built from cheap
-RP2040 microcontrollers. It shares one physical keyboard and trackball across
-several computers, switched by a **hotkey**, and it does three things no
-off-the-shelf switch does together:
+Tako is a hardware **KM switch** (keyboard + mouse, no video) built from RP2040
+microcontrollers — one central "reader" body with a tentacle (an emulator) to
+each computer. It shares one physical keyboard and trackball across several
+computers, switched by a **hotkey**, and it does three things no off-the-shelf
+switch does together:
 
 1. **Instant, consistent switching** — each computer sees an *always-enumerated*
    emulated keyboard/mouse, so switching just re-points the input stream. No USB
    re-enumeration, no multi-second delay, works at the login screen / BIOS.
-2. **Keeps every machine awake** — not just the active one. A presence-driven
-   heartbeat keeps all connected hosts out of sleep while you're present, and
-   lets them all lock the moment you step away (fail-safe).
+2. **Keeps every machine awake while you're working** — not just the one you're
+   on, and **with any keyboard** (no special hardware). While you're at the desk
+   using it, all connected hosts stay out of sleep; when you go idle they lock on
+   their own timers — exactly what security policies want. An optional
+   presence-capable keyboard extends this to *while you're present but not typing*.
 3. **Drives the HDMI matrix too** — one hotkey switches keyboard/mouse *and*
    routes video on the [Binary B-660-MTRX-4X2 HDMI matrix](hdmi-matrix.md) over
    RS-232, while preserving the matrix's independent per-monitor routing.
 
-Built from parts already on the bench: ~$1 RP2040 clones (one per computer plus
-one "reader"), a USB hub, a MAX3232 level shifter, and a 5 V supply.
+> **The keep-awake feature alone justifies the build — for anyone.** Keeping
+> several machines awake is a genuine daily grind: chat/presence indicators
+> (Teams, Slack) flip to "away," notifications stop surfacing, boxes suspend
+> mid-task. Tako makes *one* keyboard's activity keep **all** your machines awake
+> while you work — a hardware "caffeine" for your whole desk — and lets them
+> sleep/lock when you step away, so it stays compatible with corporate idle-lock
+> policies. Useful to anyone running more than one computer, fancy keyboard or not.
+> See [firmware.md](firmware.md) for the model.
+
+Built from parts already on the bench: **genuine** Raspberry Pi Pico boards (one
+per computer plus one "reader" — not bargain clones, which often drop the
+VBUS→VSYS schottky the power design depends on; see
+[hardware.md](hardware.md#power-architecture)), a USB hub, a MAX3232 level
+shifter, and a 5 V supply.
 
 ## Why it exists
 
@@ -40,7 +56,7 @@ Commercial options each fail one requirement:
   hole, and **doesn't work on the Linux box** (Niri/Wayland lacks the input
   capture/injection protocols).
 
-Kodō is the low-latency, low-cost, fully-hackable answer that also folds in the
+Tako is the low-latency, low-cost, fully-hackable answer that also folds in the
 video matrix.
 
 ## Documentation

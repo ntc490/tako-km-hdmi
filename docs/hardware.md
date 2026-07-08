@@ -1,4 +1,4 @@
-# Kodō — Hardware
+# Tako — Hardware
 
 ## System architecture
 
@@ -47,6 +47,14 @@ hosts (host USB VBUS is unreliable in S3 sleep and gone at S5/off).
   circuits; USB isolators are available if ever needed.
 - **Budget:** ~20–50 mA per Pico + keyboard/trackball → well under 500 mA. Any
   5 V brick handles it.
+
+> ⚠️ **Use genuine Raspberry Pi Pico boards — or a clone you have *verified*.**
+> This whole scheme depends on the on-board **VBUS→VSYS schottky (D1)**. Cheap
+> clones frequently omit it, substitute an inferior diode, or tie VBUS straight
+> to VSYS — any of which defeats the isolation and lets host VBUS cross-feed the
+> shared rail and other hosts. At ~$4 for a real Pico this is not the place to
+> economize. Using a clone? Confirm D1 is present and correctly oriented before
+> trusting the plain-cable wiring.
 
 *Optional bulletproofing:* if your supply might sag below 5 V, add one schottky
 per Pico between the shared rail and that Pico's VSYS. Not needed with a decent
@@ -146,7 +154,7 @@ UARTs, 3.3 V (pin 36) for the shifter logic, GPIOs.
 
 | Scope | Item | Qty | Notes |
 |---|---|---|---|
-| Shared | RP2040 board (Pico/clone) | N+1 | ~$1 clones |
+| Shared | **Genuine** RP2040 board (Pico, or verified clone) | N+1 | must have the VBUS→VSYS schottky D1 — see Power architecture |
 | Shared | 5.0–5.1 V supply | 1 | ≥500 mA brick / powered hub |
 | Shared | +5 V / GND bus, optional bulk cap | 1 | — |
 | Per emulator | plain USB cable to host | 1 | unmodified |

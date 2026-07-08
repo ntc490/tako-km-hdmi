@@ -1,0 +1,35 @@
+// tusb_config.h — TinyUSB config for the Tako reader (USB HOST via Pico-PIO-USB)
+//
+// The reader is host-only. The PIO-USB controller is rhport 1; the native USB
+// (rhport 0) is unused (board is powered from the shared 5 V rail).
+#ifndef _TUSB_CONFIG_H_
+#define _TUSB_CONFIG_H_
+
+#include "tusb_option.h"
+
+#define CFG_TUSB_MCU              OPT_MCU_RP2040
+#define CFG_TUSB_OS               OPT_OS_PICO
+#ifndef CFG_TUSB_MEM_SECTION
+#define CFG_TUSB_MEM_SECTION
+#endif
+#ifndef CFG_TUSB_MEM_ALIGN
+#define CFG_TUSB_MEM_ALIGN        __attribute__((aligned(4)))
+#endif
+
+// ---- Host, on the PIO-USB controller (rhport 1) ----------------------------
+#define CFG_TUH_ENABLED           1
+#define CFG_TUH_RPI_PIO_USB       1        // use Pico-PIO-USB as a host controller
+#define BOARD_TUH_RHPORT          1
+#define CFG_TUH_MAX_SPEED         OPT_MODE_FULL_SPEED
+
+// Devices behind a hub: keyboard + trackball.
+#define CFG_TUH_HUB               1
+#define CFG_TUH_DEVICE_MAX        (3 * CFG_TUH_HUB + 1)   // hub + a couple devices
+#define CFG_TUH_ENUMERATION_BUFSIZE 256
+
+// HID host: up to a few interfaces (kbd, mouse, maybe a combo).
+#define CFG_TUH_HID               4
+#define CFG_TUH_HID_EPIN_BUFSIZE  64
+#define CFG_TUH_HID_EPOUT_BUFSIZE 64
+
+#endif // _TUSB_CONFIG_H_

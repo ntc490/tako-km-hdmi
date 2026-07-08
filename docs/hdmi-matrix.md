@@ -1,6 +1,6 @@
 # HDMI Matrix — RS-232 Reference
 
-The video half of the system. Kodō's reader drives this over RS-232 so one hotkey
+The video half of the system. Tako's reader drives this over RS-232 so one hotkey
 switches keyboard/mouse *and* video together.
 
 ## The device
@@ -79,7 +79,7 @@ Example switch: `SET SW in1 out2<CR><LF>` → routes input 1 to output 2.
 
 `../matrix_query.py` (pyserial) exercises this protocol: query, interactive,
 listen, loopback self-test, monitor (wiggle-test), stateless `--toggle`, and
-`--fix-edid`. Kodō's reader replicates the `SET SW` portion in firmware over the
+`--fix-edid`. Tako's reader replicates the `SET SW` portion in firmware over the
 MAX3232.
 
 Source PDF: *API_Command_Set_B-660-MTRX-4X2_v1.0.0* (snapav.com).

@@ -1,43 +1,60 @@
-# Kodō — Firmware & Behavior
+# Tako — Firmware & Behavior
 
-## Heartbeat / keepalive model (the core spec)
+## Keep-awake / heartbeat model (the core spec)
 
-The keyboard is the **master heartbeat**. Everything else trusts it.
+**Tako's standout feature:** it keeps **every connected host awake while you're
+working** — not just the one you're using — and it does this with **any keyboard**,
+no special hardware. As long as you're at the desk using it, all connected machines
+stay out of sleep; when you go idle, they wind down and lock on their own timers.
+That "awake while active, sleeps/locks when idle" behavior is exactly what
+corporate security policies **require** — so this is the base mode, not a bypass.
 
-- The **keyboard** taps an inert keycode (**F13/F15**) whenever a person is
-  present/idle. Its own presence logic decides when (this lives on the keyboard,
-  not in the box). **This is mandatory** — the whole system depends on it.
-- F13/F15 is **forwarded** (pass-through) to the **selected** host like any key.
-  That is what keeps the *active* host awake. (It is *not* consumed at the reader.)
-- The **reader** watches all incoming input (real keys, trackball, *and* F13/F15)
-  to maintain a **`live` / `idle`** state.
-- While `live`, the reader emits a **periodic "live" tick** on the bus
-  (broadcast, every 1–2 s).
+Why it's worth building even by itself: keeping several machines awake is a daily
+grind (Teams/Slack flip to "away," notifications stop surfacing, boxes suspend
+mid-task). One keyboard's activity now keeps your whole desk awake.
 
-Two **mutually-exclusive** emulator modes:
+### The mechanism
 
-| Mode | Behavior | How its host stays awake |
+- The **reader** holds a **`live` / `idle`** state, refreshed by **any input** it
+  receives (real keys, trackball). While `live` it broadcasts a periodic
+  **"live" tick** (every 1–2 s).
+- **Selected emulator:** forwards the reader's stream to its host — your real
+  typing/mousing keeps the active host awake, nothing special needed.
+- **Non-selected emulators:** self-generate an inert keepalive (an unused key like
+  F13/F15, or a 0-movement mouse report) while they hear "live" ticks.
+
+Two mutually-exclusive modes; no host is ever double-keepalived:
+
+| Mode | Behavior | Host stays awake via |
 |---|---|---|
-| **Selected** | forwards the reader's stream (real keys + F13 taps) | pass-through F13 |
-| **Non-selected** | self-generates keepalives (F13/F15 or 0-movement mouse, local choice) while it hears "live" ticks | self keepalive |
+| **Selected** | forwards the reader's stream | your real input |
+| **Non-selected** | self-keepalive while it hears "live" ticks | self keepalive |
 
-No host is ever double-keepalived; every host is covered exactly once.
+### Optional: presence-capable keyboard
+
+The base mode goes idle when *you stop typing* — even if you're still sitting there
+reading, all hosts eventually sleep (correct and policy-friendly). If you want them
+to stay awake while you're **present but idle** — and lock the instant you actually
+leave — use a keyboard that taps an inert key (F13/F15) off a presence sensor.
+Those taps count as input, so they keep the reader `live` while you're there and
+stop when you go: precise *awake-while-present / lock-when-away*. This is an
+**opt-in upgrade you bring** (your keyboard now, or possibly a presence sensor on
+Tako itself later) — the box needs nothing extra for the base mode.
 
 ### Fail-safe (dead-man's switch)
 
-Emulators **time out** (~5 s, generous so one dropped tick ≠ a lock) if the
-"live" tick stops. So:
+Emulators **time out** (~5 s, generous so one dropped tick ≠ a lock) if the "live"
+tick stops. So when input stops — you go idle (or leave, with a presence keyboard),
+or the reader hangs / loses power / the bus breaks — ticks stop, keepalives stop,
+and every host falls back to its own sleep/lock timer.
 
 ```
-person present → keyboard taps F13 ─┬─ pass-through → active host awake
-                                    └─ reader sees activity → "live" → ticks → non-selected keepalive
-person leaves  → keyboard stops    ─┬─ active host gets nothing → locks
-                                    └─ reader → idle → ticks stop → non-selected time out → lock
-reader hangs / power loss / bus break → ticks stop → everything locks
+you're active     → reader "live" → ticks → non-selected keepalive; active host via real input → all awake
+you go idle/leave → reader "idle" → ticks stop → non-selected time out; active host gets nothing → all sleep/lock
+reader hang / power loss / bus break → ticks stop → all sleep/lock
 ```
 
-Everything fails toward **locked**, never toward "left wide open." The single
-point of failure is the keyboard's presence logic — build it robustly.
+Everything fails toward **sleep/lock**, never "left wide open."
 
 ## Bus protocol
 
@@ -79,7 +96,7 @@ One keystroke → keyboard/mouse *and* video move together.
 init: set_sys_clock_khz(120000); start PIO-USB host; UART1 (bus) up; UART0 (matrix) up
 loop:
   poll PIO-USB host → HID reports from keyboard + trackball
-  on any report:            refresh live-timer
+  on any report:            refresh live-timer   // real input; a presence keyboard's F13 taps count too
   parse keyboard report:
     if hotkey chord:        change active k; emit SET SW to matrix; (LED update in v2)
     else:                   send report to emulator[k]  (addr k)
