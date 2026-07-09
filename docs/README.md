@@ -67,6 +67,7 @@ video matrix.
 | [wiring.md](wiring.md) | Full-system schematic — reader node, emulators, the shared rail, power rules |
 | [firmware.md](firmware.md) | Heartbeat/keepalive model, bus protocol, switching behavior, firmware plan |
 | [hdmi-matrix.md](hdmi-matrix.md) | RS-232 reference for the HDMI matrix (commands, pinout, limits) |
+| [telemetry.md](telemetry.md) | (future) publish live/idle + active host to Home Assistant via a bus-tap node |
 
 ## Status
 
