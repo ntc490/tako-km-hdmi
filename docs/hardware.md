@@ -3,8 +3,8 @@
 ## System architecture
 
 ```
-   real keyboard (Kubocho, QMK) ┐
-   real trackball (Ploopy Adept) ┘── USB hub ──► [ READER Pico ]
+   real keyboard (Kubocho, QMK) ──► port0 (GP0/GP1) ┐
+   real trackball (Ploopy Adept) ─► port1 (GP2/GP3) ┴► [ READER Pico ]
                                                     │  │
                                     UART bus (1 wire)│  │ UART0 → MAX3232 → HDMI matrix (RS-232)
                                      reader TX → all │  │
@@ -110,9 +110,9 @@ Host on/asleep/off state is learned in firmware from TinyUSB bus callbacks
    │  READER PICO       │  │                                    │
    │   pin 39 VSYS ◄────┘  │   pin 38 GND ◄─┘                   │
    │                                                            │
-   │   PIO-USB HOST: GP0 (D+) ─┐ USB-A / HUB                    │
-   │                 GP1 (D−) ─┴─ VBUS=+5V,GND ─► Kubocho kbd    │
-   │                                            └─► Ploopy ball  │
+   │   PIO-USB port0: GP0(D+)/GP1(D−) ─► USB-A ─► Kubocho kbd    │
+   │   PIO-USB port1: GP2(D+)/GP3(D−) ─► USB-A ─► Ploopy ball    │
+   │        (both sockets VBUS=+5V, GND — NO hub)                │
    │                                                            │
    │   UART1 TX  GP8 ─────────────► ALL emulator RX (bus)        │
    │   [UART1 RX GP9 reserved: future open-drain return in]      │
@@ -131,17 +131,18 @@ Host on/asleep/off state is learned in firmware from TinyUSB bus callbacks
 | Pico pin | Net | Function |
 |---|---|---|
 | 39 VSYS / 38 GND | external 5 V / common GND | power |
-| GP0 / GP1 | PIO-USB D+/D− → hub → kbd+ball | USB **host** |
+| GP0 / GP1 | PIO-USB port0 D+/D− → keyboard | USB **host** |
+| GP2 / GP3 | PIO-USB port1 D+/D− → trackball | USB **host** |
 | GP8 | UART1 TX → emulator bus | bus master out |
 | GP9 | — | *reserved* future return in |
 | GP12 / GP13 | UART0 TX/RX ↔ MAX3232 | matrix RS-232 |
 | 3V3 (pin 36) | MAX3232 VCC | shifter logic supply |
 | GP25 | onboard LED | status |
 
-**USB allocation:** PIO-USB = host for the keyboard/trackball (via a hub, since
-Pico-PIO-USB supports hubs); native USB left for power/programming/debug. Do
-**not** try to run the native port as a second host — the hub on the PIO port is
-the tested path.
+**USB allocation:** two PIO-USB **root ports** — keyboard on GP0/GP1, trackball
+on GP2/GP3 (`pio_usb_host_add_port()`, `PIO_USB_ROOT_PORT_CNT` = 2). **No hub** —
+three hubs failed to enumerate with Pico-PIO-USB, and direct ports are the tested
+path. Native USB stays for power/flashing.
 
 **Matrix side** (crossover, from the matrix's own labels): T1OUT → **RX**,
 R1IN ← **TX**, GND → **G**. Reading back (R1IN) is optional — only needed if the
@@ -150,9 +151,8 @@ reader should `GET MP all` to stay stateless. See [hdmi-matrix.md](hdmi-matrix.m
 **On the stock Pico (free):** native + PIO-USB host capability, two hardware
 UARTs, 3.3 V (pin 36) for the shifter logic, GPIOs.
 **Extra for the reader:**
-- 1× bus-powered USB hub (kbd + trackball → PIO-USB host)
-- USB-A socket/breakout for the PIO port; ~22 Ω series resistors on D+/D−
-  recommended (a ready-made "Pico USB host" adapter bundles this)
+- 2× USB-A socket/breakout — keyboard on GP0/GP1, trackball on GP2/GP3;
+  optional ~22 Ω series on D+/D−. No hub.
 - 1× MAX3232 breakout module (charge-pump caps included)
 
 ## Bill of materials
@@ -164,8 +164,7 @@ UARTs, 3.3 V (pin 36) for the shifter logic, GPIOs.
 | Shared | +5 V / GND bus, optional bulk cap | 1 | — |
 | Per emulator | plain USB cable to host | 1 | unmodified |
 | Per emulator | bus wire | 1 | — |
-| Reader | bus-powered USB hub | 1 | kbd + trackball |
-| Reader | USB-A socket + 2× ~22 Ω | 1 | or Pico USB-host adapter |
+| Reader | USB-A socket (+ optional 2× ~22 Ω) | 2 | keyboard GP0/1, trackball GP2/3 — no hub |
 | Reader | MAX3232 breakout | 1 | caps included |
 
 ## Firmware-relevant hardware notes

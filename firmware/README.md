@@ -4,13 +4,17 @@ RP2040 firmware for the Tako KM switch. See [`../docs`](../docs) for the design.
 
 ```
 firmware/
-├── CMakeLists.txt          # builds the reader (emulator target added later)
+├── CMakeLists.txt           # builds both targets
 ├── pico_sdk_import.cmake    # standard SDK locator
 ├── common/
-│   └── tako_proto.h         # inter-Pico bus frame (shared reader/emulator)
-└── reader/
-    ├── reader.c             # reader main loop (USB host, hotkey, bus, keep-awake)
-    └── tusb_config.h        # TinyUSB host config (PIO-USB on rhport 1)
+│   └── tako_proto.h         # inter-Pico bus frame + canonical HID payloads
+├── reader/
+│   ├── reader.c             # reader main loop (USB host, hotkey, bus, keep-awake)
+│   └── tusb_config.h        # TinyUSB host config (PIO-USB on rhport 1)
+└── emulator/
+    ├── emulator.c           # emulator main loop (bus RX, HID replay, keepalive)
+    ├── usb_descriptors.c    # composite HID keyboard + mouse
+    └── tusb_config.h        # TinyUSB device config (native USB on rhport 0)
 ```
 
 ## Prerequisites
@@ -41,30 +45,103 @@ copy `reader.uf2` onto the `RPI-RP2` drive.
 
 - **reader** — the brain: PIO-USB host for the keyboard/trackball, hotkey → active
   host, HID forwarding over the 1-wire bus, and the keep-awake "live" tick.
+- **emulator** — one per computer: composite HID keyboard+mouse on the native USB
+  port, replays bus frames addressed to it, taps F13 to keep a non-selected host
+  awake. `build/emulator.uf2`.
 
-Not yet: the **emulator** target (one per computer) and any HDMI-matrix hotkey.
+Not yet: any HDMI-matrix hotkey.
 
 ## Config knobs (top of `reader/reader.c`)
 
 | Macro | Default | Meaning |
 |---|---|---|
 | `N_HOSTS` | 4 | computers on the bus |
-| `PIN_USB_DP` | 0 | PIO-USB D+ (D− = next pin) |
+| `PIN_USB_DP` | 0 | PIO-USB host port 0: D+ GP0, D− GP1 |
+| `USE_SECOND_PORT` | 0 | add a second root port on GP2/GP3. **Off** — only port 0 is soldered; use a hub on port 0 until port 1 exists |
 | `BUS_TX_PIN` / `BUS_BAUD` | 8 / 1 Mbps | reader→emulator bus |
 | `HK_LEADER` | `HID_KEY_F24` | hotkey leader (map it in QMK); then digit 1..N |
 | `LIVE_TIMEOUT_MS` | 300 000 | 5 min of no input → go idle / stop ticks |
 | `TICK_PERIOD_MS` | 30 000 | "live" tick cadence (30 s) |
+
+## Bring-up: the debug console
+
+Both targets log over a spare UART. You need a 3.3 V USB-serial adapter (GND to
+Pico GND, adapter RX to the Pico TX below); **115200 8N1**, TX only.
+
+| Target | UART | TX pin | Why there |
+|---|---|---|---|
+| reader | UART0 | **GP12** (pin 16) | GP0/GP1 are the PIO-USB port; UART1 is the bus |
+| emulator | UART1 | **GP4** (pin 6) | UART0 RX (GP1) is the bus receiver |
+
+> The SDK's default stdio UART is GP0/GP1 — the PIO-USB data lines. `CMakeLists.txt`
+> overrides the pins for exactly this reason; don't drop those defines.
+
+```
+screen /dev/ttyUSB0 115200      # or: picocom -b 115200 /dev/ttyUSB0
+```
+
+Logging is on by default. For a final build: `cmake -B build -DPICO_BOARD=pico -DTAKO_DEBUG=OFF`.
+
+What the reader prints — one line per HID interface at mount, then reports (the
+first 8 after each mount, then one per 500 ms so the console can keep up):
+
+```
+[tako] reader up — PIO-USB D+ GP0 (single port), bus GP8 @ 1000000 baud
+[usb] mount dev=1 itf=0 vid=046D pid=C52B itf_proto=1 -> keyboard
+[usb] mount dev=1 itf=1 vid=046D pid=C52B itf_proto=0 -> IGNORED
+[usb] mount dev=2 itf=0 vid=046D pid=4082 itf_proto=2 -> mouse
+[mse] raw   00 03 FE 00
+[mse] wire  00 03 FE 00 00
+```
+
+`itf_proto` is the device's own `bInterfaceProtocol`: 1 = boot keyboard,
+2 = boot mouse, 0 = neither (then the report descriptor decides). `IGNORED` is
+normal and expected — a keyboard's consumer-control/vendor interfaces show up
+that way, and forwarding them would inject junk.
+
+### Testing both devices on one wired port
+
+Only port 0 (GP0/GP1) is soldered on the prototype. Two ways to exercise both
+devices through it:
+
+1. **One at a time** — plug just the mouse, confirm `-> mouse` and `[mse]` lines
+   with motion; then just the keyboard. This proves the device paths without a
+   hub.
+2. **Both at once via a USB hub** — hub support is compiled in (`CFG_TUH_HUB`),
+   and the device budget allows hub + keyboard + mouse. Expect a `mount` line for
+   each. If the hub is flaky, fall back to (1) and wire the second port.
 
 ## Notes / known trade-offs
 
 - Keyboard is put in **boot protocol** (8-byte reports) for simple, reliable
   hotkey detection — 6KRO, no NKRO. Fine for typing/Emacs; revisit with
   report-protocol parsing if you ever need NKRO.
-- The mouse/trackball is forwarded **raw** (report protocol) to preserve the
-  scroll wheel; the emulator's HID descriptor must match the trackball.
+- **The mouse is put in boot protocol too.** A mouse's
+  *report*-protocol layout is device-specific — it may lead with a report ID and
+  may use 16-bit axes — so it cannot be forwarded verbatim to a fixed descriptor.
+  Boot protocol gives a guaranteed `[buttons][dx][dy]` (+ wheel on most devices),
+  which is what `tako_proto.h` defines as the wire format. The cost: on a mouse
+  that only reports the wheel in report protocol, scroll is lost — check the
+  `[mse] raw` bytes before deciding that's your device.
+  - This is done via `tuh_hid_set_default_protocol()` before `tuh_init()`, so
+    TinyUSB sends SET_PROTOCOL itself while configuring each interface. **Never
+    issue a control transfer from `tuh_hid_mount_cb`**: it runs mid-enumeration,
+    the next interface's setup then finds the control pipe busy and fails
+    silently, and every later interface never mounts. (Symptom: a Logitech
+    receiver's keyboard interface mounts — LED lights — but its mouse never does.)
+- A device that declares no boot interface (`itf_proto=0`) stays in report
+  protocol; the reader classifies it from its report descriptor and strips a
+  leading report ID, but assumes 8-bit axes. If such a mouse misbehaves, the
+  `[mse] raw` line is the place to start.
+- `CFG_TUH_ENUMERATION_BUFSIZE` is **512**. The whole config descriptor must fit
+  or TinyUSB aborts enumeration *silently* — the 256-byte default is not enough
+  for some multi-interface keyboards and gaming mice. Symptom: no `mount` line
+  at all.
 - The SDK's `tinyusb_host` provides the host *stack* but no host-controller
   *driver*, so `CMakeLists.txt` explicitly adds TinyUSB's `hcd_pio_usb.c` glue —
   otherwise you get undefined `hcd_*` at link time. (Already handled.)
 
-**Verified:** builds clean with pico-sdk (rp2040) + `arm-none-eabi-gcc` 16.1.0 →
-`reader.uf2`, ~51 KB flash / ~12 KB RAM.
+**Verified:** both targets build clean with pico-sdk (rp2040) +
+`arm-none-eabi-gcc` 16.1.0, with `TAKO_DEBUG` on and off →
+`reader.uf2` (~56 KB flash / ~12 KB RAM), `emulator.uf2` (~35 KB / ~3 KB).
+Not yet tested on hardware.

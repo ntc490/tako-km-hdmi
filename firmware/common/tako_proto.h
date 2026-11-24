@@ -16,10 +16,22 @@
 #define TAKO_MAX_PAYLOAD    16      // boot kbd = 8; small mouse reports fit here
 
 enum {
-    TAKO_MSG_KBD   = 0x01,   // payload = keyboard report bytes (boot: 8 bytes)
-    TAKO_MSG_MOUSE = 0x02,   // payload = mouse/trackball report bytes (raw)
+    TAKO_MSG_KBD   = 0x01,   // payload = boot keyboard report, 8 bytes (see TAKO_KBD_LEN)
+    TAKO_MSG_MOUSE = 0x02,   // payload = canonical mouse report (see TAKO_MOUSE_LEN)
     TAKO_MSG_TICK  = 0x10,   // payload = [active_host_index] — "live" heartbeat + who's selected
 };
+
+// Fixed payload layouts. The reader normalises whatever the real device sends
+// into these before it hits the wire, so an emulator can replay a frame without
+// knowing anything about the keyboard or trackball on the other end.
+//
+//   KBD   : [mods][reserved][k0..k5]              — USB boot keyboard, 8 bytes
+//   MOUSE : [buttons][dx][dy][wheel][pan]         — USB boot mouse + wheel/pan
+//
+// Both are 8-bit and report-ID-free; the reader strips report IDs and requests
+// boot protocol to guarantee it.
+#define TAKO_KBD_LEN        8
+#define TAKO_MOUSE_LEN      5
 
 static inline uint8_t tako_crc8(const uint8_t *d, uint32_t n) {
     uint8_t c = 0;

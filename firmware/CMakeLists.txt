@@ -9,6 +9,11 @@ set(CMAKE_CXX_STANDARD 17)
 
 pico_sdk_init()
 
+# Bring-up logging over a spare UART (see firmware/README.md). Costs a little
+# flash and a blocking printf on the app core, so turn it off for a final build:
+#   cmake -B build -DPICO_BOARD=pico -DTAKO_DEBUG=OFF
+option(TAKO_DEBUG "Enable the bring-up debug console on a spare UART" ON)
+
 # --- Pico-PIO-USB: USB host over PIO (fetched automatically) -----------------
 include(FetchContent)
 FetchContent_Declare(
@@ -48,10 +53,23 @@ target_link_libraries(reader PRIVATE
     pico_pio_usb
 )
 
-# Native USB port stays free (host stack only) — no USB-CDC stdio.
-# For debug prints later, enable a UART on the now-free GP12/13.
+# Native USB port stays free (host stack only) — no USB-CDC stdio, and the device
+# stack isn't even compiled in. Debug goes out UART0 on GP12/GP13 instead.
+#
+# The SDK's default UART pins are GP0/GP1 — which ARE the PIO-USB port. Leaving
+# that default in place would hand the USB data lines to the UART peripheral and
+# nothing would ever enumerate, so the pins are overridden explicitly.
 pico_enable_stdio_usb(reader 0)
-pico_enable_stdio_uart(reader 0)
+pico_enable_stdio_uart(reader ${TAKO_DEBUG})
+if(TAKO_DEBUG)
+    target_compile_definitions(reader PRIVATE
+        TAKO_DEBUG=1
+        PICO_DEFAULT_UART=0
+        PICO_DEFAULT_UART_TX_PIN=12
+        PICO_DEFAULT_UART_RX_PIN=13
+        PICO_DEFAULT_UART_BAUD_RATE=115200
+    )
+endif()
 
 pico_add_extra_outputs(reader)           # reader.uf2 + .elf/.bin/.map
 
@@ -74,8 +92,18 @@ target_link_libraries(emulator PRIVATE
     tinyusb_board
 )
 
-# Native USB is the HID device to the host — not for stdio.
+# Native USB is the HID device to the host — not for stdio. Debug goes out UART1
+# on GP4/GP5 (UART0 is the inter-Pico bus receiver on GP1).
 pico_enable_stdio_usb(emulator 0)
-pico_enable_stdio_uart(emulator 0)
+pico_enable_stdio_uart(emulator ${TAKO_DEBUG})
+if(TAKO_DEBUG)
+    target_compile_definitions(emulator PRIVATE
+        TAKO_DEBUG=1
+        PICO_DEFAULT_UART=1
+        PICO_DEFAULT_UART_TX_PIN=4
+        PICO_DEFAULT_UART_RX_PIN=5
+        PICO_DEFAULT_UART_BAUD_RATE=115200
+    )
+endif()
 
 pico_add_extra_outputs(emulator)         # emulator.uf2

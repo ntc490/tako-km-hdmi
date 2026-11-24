@@ -22,10 +22,15 @@
 #define BOARD_TUH_RHPORT          1
 #define CFG_TUH_MAX_SPEED         OPT_MODE_FULL_SPEED
 
-// Devices behind a hub: keyboard + trackball.
+// Keyboard + trackball, either on two root ports or behind one hub (the hub is
+// itself a device, so: hub + kbd + mouse = 3).
 #define CFG_TUH_HUB               1
 #define CFG_TUH_DEVICE_MAX        (3 * CFG_TUH_HUB + 1)   // hub + a couple devices
-#define CFG_TUH_ENUMERATION_BUFSIZE 256
+
+// Whole config descriptor must fit here or enumeration silently aborts
+// (usbh.c: TU_ASSERT(total_len <= CFG_TUH_ENUMERATION_BUFSIZE)). Gaming mice and
+// multi-interface keyboards routinely blow past the 256-byte default.
+#define CFG_TUH_ENUMERATION_BUFSIZE 512
 
 // HID host: up to a few interfaces (kbd, mouse, maybe a combo).
 #define CFG_TUH_HID               4

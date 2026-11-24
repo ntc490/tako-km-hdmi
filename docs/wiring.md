@@ -17,11 +17,11 @@ pins.
   ╔═════════════════════════ READER PICO ═════════════════════════╗
   ║  native USB connector ─► pin 40 VBUS ═══════╗  ← this node IS  ║
   ║                                             ║    the 5 V RAIL  ║
-  ║   soldered USB-A HOST SOCKET (to the hub):  ║                  ║
-  ║      VBUS ◄═════════════════════════════════╣ 5V              ║
-  ║      D+   ──────────────► GP0 (pin 1)        ║                  ║
-  ║      D−   ──────────────► GP1 (pin 2)        ║                  ║
-  ║      GND  ──────────────► GND (pin 38) ──────╫──╗ COMMON GND    ║
+  ║   TWO soldered USB-A HOST SOCKETS (no hub): ║                  ║
+  ║   port0 (keyboard): D+→GP0(pin1) D−→GP1(pin2)║                  ║
+  ║   port1 (trackball):D+→GP2(pin4) D−→GP3(pin5)║                  ║
+  ║      both VBUS ◄═════════════════════════════╣ 5V              ║
+  ║      both GND  ──────────────► GND (pin 38) ──╫──╗ COMMON GND    ║
   ║                                             ║  ║               ║
   ║   GP8 (pin 11) ── BUS TX ────────────────────╫──╫──╗           ║
   ║   GP25 = LED (live)                          ║  ║  ║           ║
@@ -40,32 +40,43 @@ pins.
         ▼               ▼               ▼               ▼
     Computer 1      Computer 2      Computer 3        spare
 
-  Downstream of the reader's USB-A socket:
-      USB-A ─► USB 2.0 hub ─► Kubocho keyboard
-                          └─► Ploopy trackball
+  Two direct host ports (the design target — avoids depending on a hub, which
+  proved unreliable with Pico-PIO-USB):
+      USB-A port0 (GP0/GP1) ─► Kubocho keyboard    ← built
+      USB-A port1 (GP2/GP3) ─► Ploopy trackball    ← not yet soldered
 ```
 
 ## Reader node
 
-Two USB connectors: the **native** one (power in / flashing) and a **soldered
-USB-A host socket** (downstream to the hub).
+Two USB connectors on the Pico: the **native** one (power in / flashing) and
+**two soldered USB-A host sockets** (one per device — no hub).
 
 ```
   charger ─► [native USB] ─► pin 40 VBUS ──┬── 5 V RAIL (out to emulators)
-                                           ├── USB-A socket VBUS  (powers hub+devices)
+                                           ├── both USB-A sockets' VBUS (powers devices)
                                            └── (onboard D1 → VSYS: reader self-powers)
 
-  USB-A host socket        Pico pin        wire
-  ─────────────────        ────────        ────────────────────────
-  D+ (pin 3, green)   →    GP0  (pin 1)    keep SHORT, D+ on lower GPIO
-  D− (pin 2, white)   →    GP1  (pin 2)
-  VBUS (pin 1, red)   →    VBUS (pin 40)   = the 5 V rail node
-  GND (pin 4, black)  →    GND  (pin 38)   = common ground
+  USB-A socket        D+ (grn)→     D− (wht)→   VBUS(red)→   GND(blk)→
+  ─────────────       ──────────    ─────────   ──────────   ─────────
+  port0 (keyboard)    GP0 (pin 1)   GP1 (pin2)  pin40 (5V)   pin38
+  port1 (trackball)   GP2 (pin 4)   GP3 (pin5)  pin40 (5V)   pin38
+                      ↑ D+ on the LOWER GPIO of each pair — swapping = no enumerate
 
   GP8  (pin 11)  →  BUS TX  → every emulator's GP1
-  GP25           →  status LED (on = live)
-  GP12/GP13      →  FREE (reserved: future HDMI-matrix hotkey)
+  GP25           →  status LED (off=no USB device / blink=mounted idle / solid=mounted+live)
+  GP12 (pin 16)  →  DEBUG console TX (UART0, 115200 8N1) → USB-serial adapter RX
+  GP13 (pin 17)  →  claimed by the debug UART (RX, unused)
 ```
+
+> **Prototype status:** only **port0** is soldered. The firmware ships with the
+> second root port disabled (`USE_SECOND_PORT 0`); until port1 exists, run both
+> devices through a USB hub on port0, or test them one at a time. See the
+> [firmware README](../firmware/README.md) for the bring-up procedure.
+
+> The debug UART **must not** sit on the SDK's default GP0/GP1 — those are the
+> PIO-USB data lines. The build overrides the pins; see `firmware/CMakeLists.txt`.
+> Reserving GP12/GP13 for a future HDMI-matrix hotkey will need a different pair
+> (or dropping the console) — build with `-DTAKO_DEBUG=OFF` to free them.
 
 Optional: 22 Ω in series on D+ and D− for signal integrity (short runs usually
 fine without). PIO-USB is full-speed and bit-banged — short, tidy D+/D− leads.
@@ -80,6 +91,8 @@ fine without). PIO-USB is full-speed and bit-banged — short, tidy D+/D− lead
   ADDR strap1 ──   GP3  (pin 5)             ground to set bit 1
   native USB connector ──► its Computer     (D+/D−/GND; host VBUS blocked by D1)
   GP0 (pin 1)  →  FREE (reserved: future open-drain LED-status return)
+  GP4 (pin 6)  →  DEBUG console TX (UART1, 115200 8N1) → USB-serial adapter RX
+  GP5 (pin 7)  →  claimed by the debug UART (RX, unused)
   GP25         →  status LED (on = this host is selected)
 ```
 

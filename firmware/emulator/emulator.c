@@ -12,6 +12,7 @@
 //
 // One firmware image for all emulators: the bus address is read from strap pins.
 
+#include <stdio.h>
 #include <string.h>
 #include "pico/stdlib.h"
 #include "hardware/uart.h"
@@ -34,6 +35,16 @@
 #define TICK_TIMEOUT_MS 90000    // no tick this long -> reader idle/gone -> stop keepalive
 #define KEEPALIVE_MS    30000    // tap the host this often while live & non-selected
 #define KEEPALIVE_KEY   HID_KEY_F13   // inert; never bind it on a host
+
+// TAKO_DEBUG is defined by CMake. The native USB port is the HID device to the
+// host, so the console is UART1 on GP4 (TX) / GP5 (RX, claimed but unused) at
+// 115200 8N1. GP0 stays reserved for the future LED-status return, and the bus
+// owns UART0 RX on GP1.
+#if TAKO_DEBUG
+#define LOG(...)   printf(__VA_ARGS__)
+#else
+#define LOG(...)   ((void)0)
+#endif
 
 // ------------------------------------------------------------- app state ----
 static uint8_t          my_addr = 0;
@@ -62,16 +73,20 @@ static void handle_frame(uint8_t addr, uint8_t type, const uint8_t *pl, uint8_t 
     if (addr != my_addr) return;                   // KBD/MOUSE only reach the active host
 
     // If the host is suspended, wake it first; this report will follow shortly.
-    if (tud_suspended()) { tud_remote_wakeup(); return; }
+    if (tud_suspended()) { tud_remote_wakeup(); LOG("[usb] wake\n"); return; }
 
+    // The reader normalises both layouts (see tako_proto.h), so these are
+    // replayed verbatim. A short frame means a reader-side bug, not a device
+    // quirk to paper over here — drop it loudly.
     if (type == TAKO_MSG_KBD) {
-        if (len >= 8 && tud_hid_n_ready(ITF_KEYBOARD))
-            tud_hid_n_report(ITF_KEYBOARD, 0, pl, 8);   // 8-byte boot keyboard, verbatim
+        if (len < TAKO_KBD_LEN) { LOG("[bus] short kbd frame: %u\n", len); return; }
+        if (!tud_hid_n_ready(ITF_KEYBOARD)) { LOG("[usb] kbd EP busy\n"); return; }
+        tud_hid_n_report(ITF_KEYBOARD, 0, pl, TAKO_KBD_LEN);
     } else if (type == TAKO_MSG_MOUSE) {
-        uint8_t m[5] = {0};                         // std mouse: buttons,x,y,vwheel,hwheel
-        memcpy(m, pl, len > 5 ? 5 : len);           // trackball report padded/truncated
-        if (tud_hid_n_ready(ITF_MOUSE))
-            tud_hid_n_report(ITF_MOUSE, 0, m, 5);
+        if (len < TAKO_MOUSE_LEN) { LOG("[bus] short mouse frame: %u\n", len); return; }
+        if (!tud_hid_n_ready(ITF_MOUSE)) { LOG("[usb] mouse EP busy\n"); return; }
+        tud_hid_n_report(ITF_MOUSE, 0, pl, TAKO_MOUSE_LEN);
+        LOG("[mse] %02X %02X %02X %02X %02X\n", pl[0], pl[1], pl[2], pl[3], pl[4]);
     }
 }
 
@@ -126,6 +141,7 @@ static void keepalive_task(uint32_t now) {
 int main(void) {
     my_addr = read_addr();
 
+    stdio_init_all();                              // debug UART on GP4 (TX only)
     gpio_init(LED_PIN); gpio_set_dir(LED_PIN, GPIO_OUT);
 
     uart_init(BUS_UART, BUS_BAUD);
@@ -135,6 +151,9 @@ int main(void) {
 
     tud_init(BOARD_TUD_RHPORT);
     last_tick_ms = to_ms_since_boot(get_absolute_time());
+
+    LOG("\n[tako] emulator up — addr %u, bus RX GP%d @ %d baud\n",
+        my_addr, BUS_RX_PIN, BUS_BAUD);
 
     for (;;) {
         tud_task();
