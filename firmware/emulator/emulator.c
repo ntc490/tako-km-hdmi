@@ -52,6 +52,97 @@ static volatile bool    selected = false;
 static uint32_t         last_tick_ms = 0;
 static uint32_t         last_keepalive_ms = 0;
 
+// ------------------------------------------------------- HID output queue ---
+// KEYBOARD: every report is a full state snapshot, and each one matters — drop
+// a key-up and the key sticks on the host. So they're queued in order.
+#define KBD_Q_LEN 16                                   // power of two
+static uint8_t  kbd_q[KBD_Q_LEN][TAKO_KBD_LEN];
+static uint8_t  kbd_q_head, kbd_q_tail;                // single core; no locking
+
+static void kbd_push(const uint8_t *r) {
+    if ((uint8_t)(kbd_q_head - kbd_q_tail) == KBD_Q_LEN) {
+        // Full (host not polling?). Keep the NEWEST state: overwrite the last
+        // queued snapshot, so whatever is finally sent reflects reality.
+        memcpy(kbd_q[(uint8_t)(kbd_q_head - 1) & (KBD_Q_LEN - 1)], r, TAKO_KBD_LEN);
+        return;
+    }
+    memcpy(kbd_q[kbd_q_head & (KBD_Q_LEN - 1)], r, TAKO_KBD_LEN);
+    kbd_q_head++;
+}
+
+// MOUSE: motion is relative, so reports that arrive before the host polls are
+// SUMMED rather than dropped (dropping them is what made a 1 kHz trackball crawl).
+// Button changes are queued separately so a quick click can't be merged away.
+static int32_t  m_dx, m_dy, m_wheel, m_pan;            // pending motion
+static uint8_t  m_btn_cur;                             // latest buttons seen
+#define BTN_Q_LEN 8
+static uint8_t  btn_q[BTN_Q_LEN], btn_q_head, btn_q_tail;
+
+#if TAKO_DEBUG                                         // 1 s stats for log_task
+static uint32_t mouse_sent, log_last_ms;
+static uint32_t mouse_frames;
+#endif
+
+static void mouse_add(const uint8_t *r) {
+#if TAKO_DEBUG
+    mouse_frames++;
+#endif
+    if (r[0] != m_btn_cur) {
+        m_btn_cur = r[0];
+        if ((uint8_t)(btn_q_head - btn_q_tail) < BTN_Q_LEN)
+            btn_q[btn_q_head++ & (BTN_Q_LEN - 1)] = r[0];
+    }
+    m_dx    += (int8_t)r[1];
+    m_dy    += (int8_t)r[2];
+    m_wheel += (int8_t)r[3];
+    m_pan   += (int8_t)r[4];
+}
+
+static int8_t take(int32_t *acc) {                     // clamp to int8, keep the rest
+    int32_t v = *acc;
+    if (v > 127) v = 127; else if (v < -127) v = -127;
+    *acc -= v;
+    return (int8_t)v;
+}
+
+static void hid_flush(void) {
+    if (!tud_mounted() || tud_suspended()) return;
+
+    if (kbd_q_tail != kbd_q_head && tud_hid_n_ready(ITF_KEYBOARD)) {
+        tud_hid_n_report(ITF_KEYBOARD, 0, kbd_q[kbd_q_tail & (KBD_Q_LEN - 1)], TAKO_KBD_LEN);
+        kbd_q_tail++;
+    }
+
+    bool btn_pending = (btn_q_tail != btn_q_head);
+    if ((btn_pending || m_dx || m_dy || m_wheel || m_pan) && tud_hid_n_ready(ITF_MOUSE)) {
+        // One button transition per report, in order, with whatever motion has
+        // built up; once the queue is drained the buttons are the latest state.
+        uint8_t btn = btn_pending ? btn_q[btn_q_tail++ & (BTN_Q_LEN - 1)] : m_btn_cur;
+        uint8_t m[TAKO_MOUSE_LEN] = { btn, (uint8_t)take(&m_dx), (uint8_t)take(&m_dy),
+                                      (uint8_t)take(&m_wheel), (uint8_t)take(&m_pan) };
+        tud_hid_n_report(ITF_MOUSE, 0, m, TAKO_MOUSE_LEN);
+#if TAKO_DEBUG
+        mouse_sent++;
+#endif
+    }
+}
+
+// Mouse stats, at most once a second. Logging every report is NOT an option:
+// one line at 115200 takes ~4 ms, longer than the gap between 1 kHz reports, and
+// the bus UART's 32-byte FIFO overflows while printf blocks.
+static void log_task(uint32_t now) {
+#if TAKO_DEBUG
+    if ((uint32_t)(now - log_last_ms) < 1000) return;
+    log_last_ms = now;
+    if (mouse_frames)
+        LOG("[mse] %lu frames/s -> %lu reports/s\n",
+            (unsigned long)mouse_frames, (unsigned long)mouse_sent);
+    mouse_frames = mouse_sent = 0;
+#else
+    (void)now;
+#endif
+}
+
 static uint8_t read_addr(void) {
     gpio_init(ADDR_PIN0); gpio_set_dir(ADDR_PIN0, GPIO_IN); gpio_pull_up(ADDR_PIN0);
     gpio_init(ADDR_PIN1); gpio_set_dir(ADDR_PIN1, GPIO_IN); gpio_pull_up(ADDR_PIN1);
@@ -75,18 +166,17 @@ static void handle_frame(uint8_t addr, uint8_t type, const uint8_t *pl, uint8_t 
     // If the host is suspended, wake it first; this report will follow shortly.
     if (tud_suspended()) { tud_remote_wakeup(); LOG("[usb] wake\n"); return; }
 
-    // The reader normalises both layouts (see tako_proto.h), so these are
-    // replayed verbatim. A short frame means a reader-side bug, not a device
-    // quirk to paper over here — drop it loudly.
+    // The reader normalises both layouts (see tako_proto.h). Frames can arrive
+    // faster than the host polls us (a 1 kHz mouse vs. our 1 ms endpoint, with
+    // any jitter), so nothing is sent from here: frames are queued/accumulated
+    // and hid_flush() sends them whenever an endpoint is free. A short frame
+    // means a reader-side bug, not a device quirk to paper over — drop it loudly.
     if (type == TAKO_MSG_KBD) {
         if (len < TAKO_KBD_LEN) { LOG("[bus] short kbd frame: %u\n", len); return; }
-        if (!tud_hid_n_ready(ITF_KEYBOARD)) { LOG("[usb] kbd EP busy\n"); return; }
-        tud_hid_n_report(ITF_KEYBOARD, 0, pl, TAKO_KBD_LEN);
+        kbd_push(pl);
     } else if (type == TAKO_MSG_MOUSE) {
         if (len < TAKO_MOUSE_LEN) { LOG("[bus] short mouse frame: %u\n", len); return; }
-        if (!tud_hid_n_ready(ITF_MOUSE)) { LOG("[usb] mouse EP busy\n"); return; }
-        tud_hid_n_report(ITF_MOUSE, 0, pl, TAKO_MOUSE_LEN);
-        LOG("[mse] %02X %02X %02X %02X %02X\n", pl[0], pl[1], pl[2], pl[3], pl[4]);
+        mouse_add(pl);
     }
 }
 
@@ -122,19 +212,14 @@ static void keepalive_task(uint32_t now) {
     bool live = (uint32_t)(now - last_tick_ms) < TICK_TIMEOUT_MS;
     if (selected || !live) return;                 // active host stays awake via real input
     if ((uint32_t)(now - last_keepalive_ms) < KEEPALIVE_MS) return;
-    if (!tud_hid_n_ready(ITF_KEYBOARD)) return;
+    if (kbd_q_tail != kbd_q_head) return;          // let queued reports go first
 
-    // Inert F13 tap: press one call, release the next (both need a free EP).
-    static bool down = false;
-    if (!down) {
-        uint8_t k[6] = { KEEPALIVE_KEY, 0, 0, 0, 0, 0 };
-        tud_hid_n_keyboard_report(ITF_KEYBOARD, 0, 0, k);
-        down = true;
-    } else {
-        tud_hid_n_keyboard_report(ITF_KEYBOARD, 0, 0, NULL);   // release
-        down = false;
-        last_keepalive_ms = now;
-    }
+    // Inert F13 tap: press + release, through the same queue as real reports.
+    uint8_t press[TAKO_KBD_LEN] = { 0, 0, KEEPALIVE_KEY, 0, 0, 0, 0, 0 };
+    uint8_t release[TAKO_KBD_LEN] = { 0 };
+    kbd_push(press);
+    kbd_push(release);
+    last_keepalive_ms = now;
 }
 
 // ----------------------------------------------------------------- main ------
@@ -158,7 +243,10 @@ int main(void) {
     for (;;) {
         tud_task();
         while (uart_is_readable(BUS_UART)) bus_feed(uart_getc(BUS_UART));
-        keepalive_task(to_ms_since_boot(get_absolute_time()));
+        hid_flush();
+        uint32_t now = to_ms_since_boot(get_absolute_time());
+        keepalive_task(now);
+        log_task(now);
         gpio_put(LED_PIN, selected);
     }
 }

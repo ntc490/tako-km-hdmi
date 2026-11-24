@@ -37,4 +37,14 @@
 #define CFG_TUH_HID_EPIN_BUFSIZE  64
 #define CFG_TUH_HID_EPOUT_BUFSIZE 64
 
+// ---- Enumeration trace (TAKO_USB_TRACE, see CMakeLists.txt) -----------------
+// TinyUSB's own debug log, level 2 = every enumeration step. Its printf runs on
+// core1 inside tuh_task, so it's routed to tako_trace_printf (reader.c), which
+// only formats into a ring buffer; core0 drains that to the debug UART.
+#if TAKO_USB_TRACE
+#undef  CFG_TUSB_DEBUG                   // the SDK sets 0 on the command line
+#define CFG_TUSB_DEBUG            2
+#define CFG_TUSB_DEBUG_PRINTF     tako_trace_printf
+#endif
+
 #endif // _TUSB_CONFIG_H_

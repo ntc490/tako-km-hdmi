@@ -26,6 +26,7 @@
 #include "pico/multicore.h"
 #include "pico/util/queue.h"
 #include "hardware/clocks.h"
+#include "hardware/vreg.h"
 #include "hardware/uart.h"
 #include "hardware/gpio.h"
 
@@ -99,7 +100,7 @@ static hid_itf_t *itf_slot(uint8_t dev, uint8_t inst) {
 }
 
 // -------------------------------------------------------------- app state ----
-enum { EV_REPORT, EV_MOUNT, EV_UMOUNT };
+enum { EV_REPORT, EV_MOUNT, EV_UMOUNT, EV_DEV_MOUNT, EV_DEV_UMOUNT };
 
 typedef struct {
     uint8_t ev;                      // EV_*
@@ -308,8 +309,63 @@ static void handle_evt(const evt_t *ev, uint32_t now) {
     case EV_UMOUNT:
         LOG("[usb] umount dev=%u itf=%u\n", ev->dev, ev->inst);
         break;
+    case EV_DEV_MOUNT:
+        // Whole device configured (all interfaces' drivers done). If this line
+        // appears with no "[usb] mount" lines, the device has no HID interface
+        // we could open; if it never appears, enumeration died before that.
+        LOG("[dev] mount dev=%u vid=%04X pid=%04X\n", ev->dev,
+            (unsigned)(ev->data[0] | (ev->data[1] << 8)),
+            (unsigned)(ev->data[2] | (ev->data[3] << 8)));
+        break;
+    case EV_DEV_UMOUNT:
+        LOG("[dev] umount dev=%u\n", ev->dev);
+        break;
     }
 }
+
+// ------------------------------------------------- enumeration trace ring ---
+// TinyUSB's debug printf (TAKO_USB_TRACE) runs on core1, which must never block.
+// It formats into this single-producer (core1) / single-consumer (core0) ring;
+// overflow drops text and says so, rather than stalling the USB stack.
+#if TAKO_USB_TRACE
+#include <stdarg.h>
+#define TRACE_RING_SZ 8192u              // power of two
+static char              trace_ring[TRACE_RING_SZ];
+static volatile uint32_t trace_head, trace_tail;   // head: core1 writes; tail: core0
+static volatile bool     trace_dropped;
+
+int tako_trace_printf(const char *fmt, ...) {
+    char line[160];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(line, sizeof line, fmt, ap);
+    va_end(ap);
+    if (n <= 0) return n;
+    if (n >= (int)sizeof line) n = sizeof line - 1;
+
+    uint32_t head = trace_head;
+    if (TRACE_RING_SZ - (head - trace_tail) < (uint32_t)n) { trace_dropped = true; return n; }
+    for (int i = 0; i < n; i++) trace_ring[(head + i) & (TRACE_RING_SZ - 1)] = line[i];
+    __mem_fence_release();
+    trace_head = head + n;
+    return n;
+}
+
+static void trace_drain(void) {
+    uint32_t head = trace_head;
+    __mem_fence_acquire();
+    uint32_t tail = trace_tail;
+    // Bounded per pass so the app loop (bus forwarding) keeps running.
+    for (int budget = 64; tail != head && budget; budget--, tail++) {
+        char c = trace_ring[tail & (TRACE_RING_SZ - 1)];
+        if (c != '\r') putchar(c);
+    }
+    trace_tail = tail;
+    if (trace_dropped) { trace_dropped = false; LOG("\n[trace] ...dropped (ring full)\n"); }
+}
+#else
+static inline void trace_drain(void) {}
+#endif
 
 static void app_loop(void) {
     for (;;) {
@@ -318,6 +374,7 @@ static void app_loop(void) {
         evt_t ev;
         while (queue_try_remove(&evt_q, &ev))
             handle_evt(&ev, now);
+        trace_drain();
 
         // "live" tick: broadcast while input is recent; stops when you go idle,
         // which lets every host fall to its own sleep/lock timer.
@@ -414,6 +471,21 @@ void tuh_hid_mount_cb(uint8_t dev, uint8_t inst,
     tuh_hid_receive_report(dev, inst);  // arm first report
 }
 
+// Device-level (not per-interface) — fires once enumeration fully completes.
+void tuh_mount_cb(uint8_t dev) {
+    evt_t ev = { .ev = EV_DEV_MOUNT, .dev = dev, .len = 4 };
+    uint16_t vid = 0, pid = 0;
+    tuh_vid_pid_get(dev, &vid, &pid);
+    ev.data[0] = (uint8_t)vid; ev.data[1] = (uint8_t)(vid >> 8);
+    ev.data[2] = (uint8_t)pid; ev.data[3] = (uint8_t)(pid >> 8);
+    queue_try_add(&evt_q, &ev);
+}
+
+void tuh_umount_cb(uint8_t dev) {
+    evt_t ev = { .ev = EV_DEV_UMOUNT, .dev = dev };
+    queue_try_add(&evt_q, &ev);
+}
+
 void tuh_hid_umount_cb(uint8_t dev, uint8_t inst) {
     hid_itf_t *slot = itf_slot(dev, inst);
     if (slot && slot->src != SRC_IGNORE && mounted_count > 0) mounted_count--;
@@ -438,7 +510,15 @@ void tuh_hid_report_received_cb(uint8_t dev, uint8_t inst,
 
 // ----------------------------------------------------------------- main ------
 int main(void) {
-    set_sys_clock_khz(120000, true);                          // required by Pico-PIO-USB
+    // Pico-PIO-USB needs a multiple of 120 MHz. 240 MHz shortens the CPU path
+    // between our TX EOP and arming the receiver, which matters for devices that
+    // answer very fast (RP2040 hardware) — see TAKO_SYS_KHZ in CMakeLists.txt.
+    // 240 MHz is an overclock: give the core a little more voltage first.
+#if TAKO_SYS_KHZ > 133000
+    vreg_set_voltage(VREG_VOLTAGE_1_15);
+    sleep_ms(2);
+#endif
+    set_sys_clock_khz(TAKO_SYS_KHZ, true);
     stdio_init_all();                                         // debug UART on GP12/GP13
 
     gpio_init(LED_PIN);

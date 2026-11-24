@@ -82,6 +82,13 @@ screen /dev/ttyUSB0 115200      # or: picocom -b 115200 /dev/ttyUSB0
 
 Logging is on by default. For a final build: `cmake -B build -DPICO_BOARD=pico -DTAKO_DEBUG=OFF`.
 
+**Device never mounts?** `cmake -B build -DTAKO_USB_TRACE=ON` adds TinyUSB's own
+enumeration log (level 2) to the reader console — every reset, descriptor
+request and error. It's buffered on core1 and printed from core0, so it doesn't
+disturb PIO-USB timing, but it's verbose; turn it back off afterwards. A
+`[dev] mount` line means the whole device configured; if it never appears, the
+trace shows the last step that ran.
+
 What the reader prints — one line per HID interface at mount, then reports (the
 first 8 after each mount, then one per 500 ms so the console can keep up):
 
@@ -113,6 +120,17 @@ devices through it:
 
 ## Notes / known trade-offs
 
+- **The reader runs at 240 MHz** (`TAKO_SYS_KHZ`, CMake). RP2040-based devices
+  (QMK/KMK boards, the Ploopy) answer handshakes in hardware, very fast; at
+  120 MHz the PIO-USB host intermittently misses them (and they miss its
+  acknowledgements), so enumeration dies at a random step — `on EP 00 with
+  0 bytes: FAILED` in the `TAKO_USB_TRACE` log. Slower devices (NIZ Plum,
+  Logitech receiver) work either way. 240 MHz is a mild overclock; the reader
+  raises the core voltage to 1.15 V before switching.
+- **Pico-PIO-USB is pinned** to commit `5a37a66` (2026-07-22) in `CMakeLists.txt`.
+  It used to track `main`, which silently pulled in 0.7.3's RX-timing rework and
+  made the RP2040-device failures worse. Re-test a QMK device and the Ploopy
+  before bumping it.
 - Keyboard is put in **boot protocol** (8-byte reports) for simple, reliable
   hotkey detection — 6KRO, no NKRO. Fine for typing/Emacs; revisit with
   report-protocol parsing if you ever need NKRO.

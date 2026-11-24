@@ -13,13 +13,25 @@ pico_sdk_init()
 # flash and a blocking printf on the app core, so turn it off for a final build:
 #   cmake -B build -DPICO_BOARD=pico -DTAKO_DEBUG=OFF
 option(TAKO_DEBUG "Enable the bring-up debug console on a spare UART" ON)
+# Reader only: TinyUSB's own enumeration log (level 2) on the same console.
+# Verbose; for chasing devices that never mount. Needs TAKO_DEBUG.
+#   cmake -B build -DTAKO_USB_TRACE=ON
+option(TAKO_USB_TRACE "Reader: trace TinyUSB host enumeration to the debug console" OFF)
+# Reader system clock (kHz). Pico-PIO-USB needs 120000 or 240000. 240 MHz is
+# REQUIRED for RP2040-based devices (QMK/KMK keyboards, Ploopy): they answer so
+# fast that at 120 MHz the host misses handshakes and enumeration fails at random.
+set(TAKO_SYS_KHZ 240000 CACHE STRING "Reader sys clock in kHz (120000 or 240000)")
 
 # --- Pico-PIO-USB: USB host over PIO (fetched automatically) -----------------
 include(FetchContent)
 FetchContent_Declare(
     Pico-PIO-USB
     GIT_REPOSITORY https://github.com/sekigon-gonnoc/Pico-PIO-USB.git
-    GIT_TAG        main          # pin to a release tag once you're happy
+    # Pinned. Tracking `main` once pulled in 0.7.3's RX-timing rework (PR #216,
+    # Oct 2026) without anyone noticing, and RP2040 devices (QMK/KMK boards,
+    # Ploopy) then failed enumeration. This commit (2026-07-22) + 240 MHz is the
+    # combination verified on hardware. Re-test those devices before bumping.
+    GIT_TAG        5a37a66dc5d3fbe0ef3cdbeda923a757440f984f
 )
 FetchContent_MakeAvailable(Pico-PIO-USB)
 
@@ -61,6 +73,7 @@ target_link_libraries(reader PRIVATE
 # nothing would ever enumerate, so the pins are overridden explicitly.
 pico_enable_stdio_usb(reader 0)
 pico_enable_stdio_uart(reader ${TAKO_DEBUG})
+target_compile_definitions(reader PRIVATE TAKO_SYS_KHZ=${TAKO_SYS_KHZ})
 if(TAKO_DEBUG)
     target_compile_definitions(reader PRIVATE
         TAKO_DEBUG=1
@@ -69,6 +82,9 @@ if(TAKO_DEBUG)
         PICO_DEFAULT_UART_RX_PIN=13
         PICO_DEFAULT_UART_BAUD_RATE=115200
     )
+    if(TAKO_USB_TRACE)
+        target_compile_definitions(reader PRIVATE TAKO_USB_TRACE=1)
+    endif()
 endif()
 
 pico_add_extra_outputs(reader)           # reader.uf2 + .elf/.bin/.map

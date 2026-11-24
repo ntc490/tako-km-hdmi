@@ -41,10 +41,10 @@ static uint8_t const desc_configuration[] = {
                           TUSB_DESC_CONFIG_ATT_REMOTE_WAKEUP, 100),
     // keyboard interface, boot protocol keyboard, 8-byte EP, 5 ms poll
     TUD_HID_DESCRIPTOR(ITF_NUM_KBD, 0, HID_ITF_PROTOCOL_KEYBOARD,
-                       sizeof(desc_hid_kbd), EPNUM_KBD, CFG_TUD_HID_EP_BUFSIZE, 5),
+                       sizeof(desc_hid_kbd), EPNUM_KBD, CFG_TUD_HID_EP_BUFSIZE, 1),
     // mouse interface, boot protocol mouse, 8-byte EP, 5 ms poll
     TUD_HID_DESCRIPTOR(ITF_NUM_MOUSE, 0, HID_ITF_PROTOCOL_MOUSE,
-                       sizeof(desc_hid_mouse), EPNUM_MOUSE, CFG_TUD_HID_EP_BUFSIZE, 5),
+                       sizeof(desc_hid_mouse), EPNUM_MOUSE, CFG_TUD_HID_EP_BUFSIZE, 1),
 };
 uint8_t const *tud_descriptor_configuration_cb(uint8_t index) {
     (void)index;
