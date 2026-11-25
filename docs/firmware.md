@@ -30,7 +30,12 @@ Two mutually-exclusive modes; no host is ever double-keepalived:
 | Mode | Behavior | Host stays awake via |
 |---|---|---|
 | **Selected** | forwards the reader's stream | your real input |
-| **Non-selected** | self-keepalive while ticks say `live` | self keepalive |
+| **Non-selected** | self-keepalive while ticks say `live` (and keep-awake is on) | self keepalive |
+
+Each host can be taken out of keep-awake with **Hyper+H w** (toggle, sent to
+the active host as a `wake` message). The emulator owns the setting and keeps
+it in flash, so the reader never writes flash: an erase would stall its
+software USB host long enough to upset devices. Default: on.
 
 ### Optional: presence-capable keyboard
 
@@ -69,7 +74,8 @@ Single UART wire, **reader → all emulators** (TX-only in v1). Address-framed:
   the tick doubles as the "who's selected" announcement). Reader also sends an
   immediate tick on every switch so selection is crisp.
 
-Message types (v1): **HID report** (to active `k`), **live tick** (broadcast).
+Message types (v1): **HID report** (to active `k`), **live tick** (broadcast),
+**wake toggle** (to active `k`, no payload).
 F13/F15 never travels the bus as its own message — it rides inside the forwarded
 HID report to the selected emulator.
 
@@ -120,7 +126,8 @@ tud_resume_cb   → host woke
 loop:
   on bus msg addr==me, type==report:  emit HID report to host   (selected mode)
   on bus msg addr==0xFF, type==tick:  refresh tick-timer; selected = (k == my strap addr); save live
-  if NOT selected AND live AND (now - tick-timer < TICK_TIMEOUT):   // TICK_TIMEOUT = 25 s
+  on bus msg addr==me, type==wake:    flip keep-awake; LED 3 quick = on / 1 long = off; save to flash when bus quiet 1 s
+  if NOT selected AND live AND keep-awake AND (now - tick-timer < TICK_TIMEOUT):   // TICK_TIMEOUT = 25 s
         every 30 s: tap Shift to host
   if suspended AND have input to deliver:  tud_remote_wakeup()  (wakes S3 hosts)
 ```

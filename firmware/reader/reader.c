@@ -69,6 +69,7 @@
 //   prefix = Hyper+H (Ctrl+Alt+GUI+Shift, either side of each, + H)
 //   then:  1..N  -> that host        ;  -> last (previous) host
 //          n     -> next host        p  -> previous host in order
+//          w     -> toggle keep-awake for the current host (its emulator stores it)
 //          Esc / anything else / timeout -> cancel
 // The command key may be pressed with or without modifiers held (home-row mods
 // roll), and everything from the prefix through the command is swallowed.
@@ -235,6 +236,10 @@ static void hk_command(uint8_t key) {
     case HID_KEY_SEMICOLON: switch_to_host(last_host);                                break;
     case HID_KEY_N:         switch_to_host((cur + 1) % HK_CYCLE_HOSTS);               break;
     case HID_KEY_P:         switch_to_host((cur + HK_CYCLE_HOSTS - 1) % HK_CYCLE_HOSTS); break;
+    case HID_KEY_W:
+        LOG("[hk] toggle keep-awake on host %d\n", cur + 1);
+        bus_send((uint8_t)cur, TAKO_MSG_WAKE, NULL, 0);
+        break;
     default:
         if (key >= HID_KEY_1 && key <= HID_KEY_9 && key - HID_KEY_1 < N_HOSTS)
             switch_to_host(key - HID_KEY_1);

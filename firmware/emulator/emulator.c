@@ -5,7 +5,8 @@
 // the 1-wire bus for frames from the reader:
 //   - MSG_KBD / MSG_MOUSE addressed to me  -> replay to the host (I'm the active one)
 //   - MSG_TICK (broadcast)                 -> learn who's selected + live/idle
-// While live and NOT selected, taps Shift to keep this host awake.
+//   - MSG_WAKE addressed to me             -> toggle keep-awake (saved in flash)
+// While live, NOT selected and keep-awake is on, taps Shift to keep this host awake.
 //
 // Powered from the shared 5 V rail (self-powered); native USB is data-only.
 // Single core — native USB device needs no PIO-USB, so no 120 MHz requirement.
@@ -17,6 +18,8 @@
 #include "pico/stdlib.h"
 #include "hardware/uart.h"
 #include "hardware/gpio.h"
+#include "hardware/flash.h"
+#include "hardware/sync.h"
 #include "tusb.h"
 #include "tako_proto.h"
 
@@ -54,6 +57,65 @@ static volatile bool    selected = false;
 static uint32_t         last_tick_ms = 0;
 static bool             reader_live = false;   // latest tick's live flag
 static uint32_t         last_keepalive_ms = 0;
+static uint32_t         last_input_ms = 0;     // last KBD/MOUSE frame for this host
+
+// ------------------------------------------------- keep-awake setting -------
+// Whether this host is kept awake while you're on another one. Toggled with
+// Hyper+H w and kept in the last flash sector, so it survives power cycles.
+// Erasing a sector stops the CPU for ~50 ms; the USB hardware NAKs the host
+// meanwhile (harmless), but bus frames arriving then are lost. So the save
+// waits until no KBD/MOUSE frame has arrived for WAKE_SAVE_QUIET_MS — a lost
+// key-up would stick a key.
+#define WAKE_FLASH_OFS      (PICO_FLASH_SIZE_BYTES - FLASH_SECTOR_SIZE)
+#define WAKE_MAGIC          0x54414B57u            // "TAKW"
+#define WAKE_SAVE_QUIET_MS  1000
+
+typedef struct { uint32_t magic; uint32_t on; } wake_rec_t;
+
+static bool wake_on = true;                         // default: kept awake (old behaviour)
+static bool wake_dirty = false;
+
+static void wake_load(void) {
+    const wake_rec_t *r = (const wake_rec_t *)(XIP_BASE + WAKE_FLASH_OFS);
+    if (r->magic == WAKE_MAGIC) wake_on = (r->on != 0);
+}
+
+static void wake_save(void) {
+    const wake_rec_t *r = (const wake_rec_t *)(XIP_BASE + WAKE_FLASH_OFS);
+    if (r->magic == WAKE_MAGIC && (r->on != 0) == wake_on) return;   // no wear
+    static uint8_t page[FLASH_PAGE_SIZE];
+    memset(page, 0xFF, sizeof page);
+    wake_rec_t rec = { WAKE_MAGIC, wake_on };
+    memcpy(page, &rec, sizeof rec);
+    uint32_t irq = save_and_disable_interrupts();   // single core: nothing else runs
+    flash_range_erase(WAKE_FLASH_OFS, FLASH_SECTOR_SIZE);
+    flash_range_program(WAKE_FLASH_OFS, page, FLASH_PAGE_SIZE);
+    restore_interrupts(irq);
+    LOG("[wake] saved: %s\n", wake_on ? "on" : "off");
+}
+
+// ------------------------------------------------------------------ LED ------
+// Normally on = this host is selected. A toggle overrides it briefly:
+// three quick flashes = keep-awake on, one long flash = off. Each pattern
+// starts and ends dark so it reads clearly against a solid "selected" LED.
+typedef struct { bool on; uint16_t ms; } led_step_t;
+static const led_step_t LED_WAKE_ON[]  = { {0,300}, {1,120}, {0,120}, {1,120}, {0,120}, {1,120}, {0,300} };
+static const led_step_t LED_WAKE_OFF[] = { {0,300}, {1,900}, {0,300} };
+static const led_step_t *led_pat = NULL;
+static uint8_t  led_len, led_idx;
+static uint32_t led_step_ms;
+
+static void led_play(const led_step_t *pat, uint8_t len, uint32_t now) {
+    led_pat = pat; led_len = len; led_idx = 0; led_step_ms = now;
+}
+
+static void led_task(uint32_t now) {
+    if (led_pat && (uint32_t)(now - led_step_ms) >= led_pat[led_idx].ms) {
+        led_step_ms = now;
+        if (++led_idx == led_len) led_pat = NULL;   // done: back to "selected"
+    }
+    gpio_put(LED_PIN, led_pat ? led_pat[led_idx].on : selected);
+}
 
 // ------------------------------------------------------- HID output queue ---
 // KEYBOARD: every report is a full state snapshot, and each one matters — drop
@@ -171,6 +233,16 @@ static void handle_frame(uint8_t addr, uint8_t type, const uint8_t *pl, uint8_t 
 
     if (addr != my_addr) return;                   // KBD/MOUSE only reach the active host
 
+    if (type == TAKO_MSG_WAKE) {
+        wake_on = !wake_on;
+        wake_dirty = true;
+        LOG("[wake] keep-awake %s\n", wake_on ? "on" : "off");
+        if (wake_on) led_play(LED_WAKE_ON,  sizeof LED_WAKE_ON  / sizeof *LED_WAKE_ON,  now);
+        else         led_play(LED_WAKE_OFF, sizeof LED_WAKE_OFF / sizeof *LED_WAKE_OFF, now);
+        return;
+    }
+    last_input_ms = now;
+
     // If the host is suspended, wake it first; this report will follow shortly.
     if (tud_suspended()) { tud_remote_wakeup(); LOG("[usb] wake\n"); return; }
 
@@ -218,7 +290,7 @@ static void bus_feed(uint8_t b) {
 // ------------------------------------------------------------- keepalive ----
 static void keepalive_task(uint32_t now) {
     bool live = reader_live && (uint32_t)(now - last_tick_ms) < TICK_TIMEOUT_MS;
-    if (selected || !live) return;                 // active host stays awake via real input
+    if (selected || !live || !wake_on) return;     // active host stays awake via real input
     if ((uint32_t)(now - last_keepalive_ms) < KEEPALIVE_MS) return;
     if (kbd_q_tail != kbd_q_head) return;          // let queued reports go first
 
@@ -243,11 +315,12 @@ int main(void) {
     uart_set_format(BUS_UART, 8, 1, UART_PARITY_NONE);
     uart_set_fifo_enabled(BUS_UART, true);
 
+    wake_load();
     tud_init(BOARD_TUD_RHPORT);
     last_tick_ms = to_ms_since_boot(get_absolute_time());
 
-    LOG("\n[tako] emulator up — addr %u, bus RX GP%d @ %d baud\n",
-        my_addr, BUS_RX_PIN, BUS_BAUD);
+    LOG("\n[tako] emulator up — addr %u, bus RX GP%d @ %d baud, keep-awake %s\n",
+        my_addr, BUS_RX_PIN, BUS_BAUD, wake_on ? "on" : "off");
 
     for (;;) {
         tud_task();
@@ -256,7 +329,11 @@ int main(void) {
         uint32_t now = to_ms_since_boot(get_absolute_time());
         keepalive_task(now);
         log_task(now);
-        gpio_put(LED_PIN, selected);
+        if (wake_dirty && (uint32_t)(now - last_input_ms) >= WAKE_SAVE_QUIET_MS) {
+            wake_dirty = false;
+            wake_save();
+        }
+        led_task(now);
     }
 }
 

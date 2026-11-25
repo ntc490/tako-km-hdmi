@@ -104,6 +104,8 @@ target_link_libraries(emulator PRIVATE
     pico_stdlib
     hardware_uart
     hardware_gpio
+    hardware_flash
+    hardware_sync
     tinyusb_device
     tinyusb_board
 )

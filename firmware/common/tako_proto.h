@@ -20,6 +20,8 @@ enum {
     TAKO_MSG_MOUSE = 0x02,   // payload = canonical mouse report (see TAKO_MOUSE_LEN)
     TAKO_MSG_TICK  = 0x10,   // payload = [active_host_index, live] — heartbeat + who's selected;
                              // live=0: user idle, stop keep-awakes (1-byte form = live)
+    TAKO_MSG_WAKE  = 0x11,   // no payload, unicast — toggle whether this host is kept
+                             // awake while not selected (emulator stores it in flash)
 };
 
 // Fixed payload layouts. The reader normalises whatever the real device sends

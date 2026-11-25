@@ -60,6 +60,7 @@ tmux-style: press the prefix **Hyper+H** (Ctrl+Alt+GUI+Shift+H), then one key:
 | `;` | last host (toggle back and forth) |
 | `1`–`4` | that host |
 | `n` / `p` | next / previous host (cycles through `HK_CYCLE_HOSTS`) |
+| `w` | toggle keep-awake for the current host (see below) |
 | `Esc`, anything else, or 2 s | cancel |
 
 Works on any keyboard — no keyboard firmware changes. The command key can be
@@ -67,6 +68,16 @@ pressed with or without the modifiers still held (home-row mods), and nothing
 from the prefix through the command reaches any host, apart from an extra
 Right Ctrl tap under Hyper that stops Windows acting on a bare Hyper/Win tap
 (a lone modifier: macOS doesn't beep and terminals print nothing).
+
+### Keep-awake per host
+
+By default every host is kept awake while you're active on another one.
+`Hyper+H w` toggles that for the host you're on; its emulator's LED answers
+with **three quick flashes = on** or **one long flash = off**. A host that's
+off is left alone when you switch away, so it sleeps on its own timer. The
+setting lives in that emulator's flash (last sector) and survives power cycles;
+it's saved once the bus has been quiet for 1 s, since the ~50 ms flash erase
+drops bus frames.
 
 ## Config knobs (top of `reader/reader.c`)
 
