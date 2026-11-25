@@ -160,8 +160,12 @@ static void handle_frame(uint8_t addr, uint8_t type, const uint8_t *pl, uint8_t 
 
     if (type == TAKO_MSG_TICK) {                   // broadcast heartbeat + selection
         last_tick_ms = now;
-        if (len >= 1) selected = (pl[0] == my_addr);
-        reader_live = (len < 2) || pl[1];
+        bool sel  = (len >= 1) ? (pl[0] == my_addr) : selected;
+        bool live = (len < 2) || pl[1];
+        if (sel != selected || live != reader_live)
+            LOG("[tick] active=%u selected=%d live=%d\n", len ? pl[0] : 0xFF, sel, live);
+        selected = sel;
+        reader_live = live;
         return;
     }
 
@@ -224,6 +228,7 @@ static void keepalive_task(uint32_t now) {
     kbd_push(press);
     kbd_push(release);
     last_keepalive_ms = now;
+    LOG("[ka] shift tap\n");
 }
 
 // ----------------------------------------------------------------- main ------

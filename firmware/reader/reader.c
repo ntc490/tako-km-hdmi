@@ -333,8 +333,25 @@ static bool should_log_report(uint8_t src, uint32_t now) {
 static void log_reset_burst(void) { memset(log_burst, 0, sizeof log_burst); }
 #endif
 
+// Only a report that changes something is "input" for keep-awake. Some devices
+// stream reports while untouched (repeat/idle rate, QMK, RGB boards): counting
+// those would keep the reader live forever and every host awake with it.
+static uint8_t last_kbd[TAKO_KBD_LEN];
+static uint8_t last_buttons;
+
+static void note_activity(uint8_t src, const uint8_t *r, uint32_t now) {
+    bool changed;
+    if (src == SRC_KBD) {
+        changed = memcmp(r, last_kbd, TAKO_KBD_LEN) != 0;
+        memcpy(last_kbd, r, TAKO_KBD_LEN);
+    } else {                                        // [buttons][dx][dy][wheel][pan]
+        changed = r[0] != last_buttons || r[1] || r[2] || r[3] || r[4];
+        last_buttons = r[0];
+    }
+    if (changed) last_input_ms = now;
+}
+
 static void handle_report(const evt_t *ev, uint32_t now) {
-    last_input_ms = now;                            // ANY input keeps us "live"
 
 #if TAKO_DEBUG
     bool verbose = should_log_report(ev->src, now);
@@ -346,6 +363,7 @@ static void handle_report(const evt_t *ev, uint32_t now) {
         uint8_t k[TAKO_KBD_LEN];
         uint8_t n = hid_normalize(ev->data, ev->len, ev->has_report_id, k, sizeof k);
         if (!n) return;
+        note_activity(SRC_KBD, k, now);
 #if TAKO_DEBUG
         if (verbose) log_hex("[kbd] wire ", k, n);
 #endif
@@ -355,6 +373,7 @@ static void handle_report(const evt_t *ev, uint32_t now) {
         uint8_t m[TAKO_MOUSE_LEN];
         uint8_t n = hid_normalize(ev->data, ev->len, ev->has_report_id, m, sizeof m);
         if (!n) return;
+        note_activity(SRC_MOUSE, m, now);
 #if TAKO_DEBUG
         if (verbose) log_hex("[mse] wire ", m, n);
 #endif

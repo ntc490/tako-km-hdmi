@@ -15,8 +15,8 @@ mid-task). One keyboard's activity now keeps your whole desk awake.
 
 ### The mechanism
 
-- The **reader** holds a **`live` / `idle`** state, refreshed by **any input** it
-  receives (real keys, trackball); 30 s without input → `idle`. It broadcasts a
+- The **reader** holds a **`live` / `idle`** state, refreshed by **input that changes something** (a new key state, button or
+  motion; a device repeating an unchanged report doesn't count); 30 s without input → `idle`. It broadcasts a
   **tick** every 10 s carrying who's selected and the `live`/`idle` flag, and
   sends one immediately whenever the flag changes.
 - **Selected emulator:** forwards the reader's stream to its host — your real
