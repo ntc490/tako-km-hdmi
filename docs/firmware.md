@@ -16,7 +16,7 @@ mid-task). One keyboard's activity now keeps your whole desk awake.
 ### The mechanism
 
 - The **reader** holds a **`live` / `idle`** state, refreshed by **input that changes something** (a new key state, button or
-  motion; a device repeating an unchanged report doesn't count); 30 s without input → `idle`. It broadcasts a
+  motion; a device repeating an unchanged report doesn't count); 60 s without input → `idle`. It broadcasts a
   **tick** every 10 s carrying who's selected and the `live`/`idle` flag, and
   sends one immediately whenever the flag changes.
 - **Selected emulator:** forwards the reader's stream to its host — your real
@@ -111,7 +111,7 @@ loop:
   parse keyboard report:
     if hotkey chord:        change active k; emit SET SW to matrix; (LED update in v2)
     else:                   send report to emulator[k]  (addr k)
-  live = (now - live-timer < LIVE_TIMEOUT)               // LIVE_TIMEOUT = 30 s
+  live = (now - live-timer < LIVE_TIMEOUT)               // LIVE_TIMEOUT = 60 s
   every 10 s, or when live changes:
                             broadcast tick [active k, live] (addr 0xFF)
 ```

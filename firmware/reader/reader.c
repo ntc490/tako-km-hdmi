@@ -62,7 +62,7 @@
 
 // Keep-awake timing (see docs: activity-driven, sleeps when idle).
 // TODO: make these runtime-configurable later.
-#define LIVE_TIMEOUT_MS    30000      // 30 s of no input -> idle: emulators stop keep-awakes
+#define LIVE_TIMEOUT_MS    60000      // 60 s of no input -> idle: emulators stop keep-awakes
 #define TICK_PERIOD_MS     10000      // tick cadence, live or idle (emulator times out at 25 s)
 
 // Switch hotkey, tmux-style: a PREFIX chord, then one command key.

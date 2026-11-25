@@ -91,7 +91,7 @@ drops bus frames.
 | `HK_TIMEOUT_MS` | 2000 | window for the command key after the prefix |
 | `HK_CYCLE_HOSTS` | 3 | hosts that `n`/`p` cycle through — set to how many emulators are connected |
 | `HK_MASK_MODS` | Right Ctrl, then Left Ctrl, Right/Left Shift | first one not already held is tapped under Hyper so the host never sees a bare modifier tap |
-| `LIVE_TIMEOUT_MS` | 30 000 | 30 s of no input → idle: emulators stop keep-awakes at once |
+| `LIVE_TIMEOUT_MS` | 60 000 | 60 s of no input → idle: emulators stop keep-awakes at once |
 | `TICK_PERIOD_MS` | 10 000 | tick cadence, live or idle; emulators treat 25 s of silence as "reader gone" |
 
 ## Bring-up: the debug console
