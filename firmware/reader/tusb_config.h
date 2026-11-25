@@ -25,15 +25,18 @@
 // Keyboard + trackball, either on two root ports or behind one hub (the hub is
 // itself a device, so: hub + kbd + mouse = 3).
 #define CFG_TUH_HUB               1
-#define CFG_TUH_DEVICE_MAX        (3 * CFG_TUH_HUB + 1)   // hub + a couple devices
+#define CFG_TUH_DEVICE_MAX        (4 * CFG_TUH_HUB + 1)   // hub + up to 3-4 devices
 
 // Whole config descriptor must fit here or enumeration silently aborts
 // (usbh.c: TU_ASSERT(total_len <= CFG_TUH_ENUMERATION_BUFSIZE)). Gaming mice and
 // multi-interface keyboards routinely blow past the 256-byte default.
 #define CFG_TUH_ENUMERATION_BUFSIZE 512
 
-// HID host: up to a few interfaces (kbd, mouse, maybe a combo).
-#define CFG_TUH_HID               4
+// HID host interfaces, summed over EVERY attached device. Keyboards often have
+// 3-4 (boot kbd, NKRO, consumer, vendor/RGB) and QMK mice 2-3; once these run
+// out, later interfaces are silently skipped, so plug-in order decides which
+// device works. ~128 bytes each, so be generous.
+#define CFG_TUH_HID               8
 #define CFG_TUH_HID_EPIN_BUFSIZE  64
 #define CFG_TUH_HID_EPOUT_BUFSIZE 64
 
