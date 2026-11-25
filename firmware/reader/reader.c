@@ -67,8 +67,24 @@
 
 // Hotkey: a leader key (map it in QMK to something inert like F24), then a
 // digit 1..N selects the host. Leader + digit are swallowed (not typed).
-#define HK_LEADER          HID_KEY_F24
-#define HK_TIMEOUT_MS      2000       // window to press the digit after the leader
+// Switch hotkey, tmux-style: a PREFIX chord, then one command key.
+//   prefix = Hyper+H (Ctrl+Alt+GUI+Shift, either side of each, + H)
+//   then:  1..N  -> that host        ;  -> last (previous) host
+//          n     -> next host        p  -> previous host in order
+//          Esc / anything else / timeout -> cancel
+// The command key may be pressed with or without modifiers held (home-row mods
+// roll), and everything from the prefix through the command is swallowed.
+#define HK_PREFIX_KEY      HID_KEY_H
+#define HK_TIMEOUT_MS      2000       // window for the command key after the prefix
+// Sent to the host, with the Hyper mods still down, the moment the prefix is
+// recognised: the host sees "Hyper+F24" instead of a bare Hyper tap (a lone Win
+// tap opens Start; a lone Hyper opens Office on Windows). Keep it unbound.
+#define HK_MASK_KEY        HID_KEY_F24
+
+// Hosts reachable with n/p (cycling). The bus is send-only, so the reader can't
+// discover which emulators exist: set this to how many are actually connected,
+// or n/p will step onto an empty address.
+#define HK_CYCLE_HOSTS     3
 
 // --------------------------------------------------------------- logging ----
 // TAKO_DEBUG is defined by CMake; the console is UART0 on GP12/GP13 (NOT the
@@ -136,6 +152,8 @@ static void send_tick(void) {
     bus_send(TAKO_ADDR_BROADCAST, TAKO_MSG_TICK, &active, 1);
 }
 
+static int last_host = 0;                  // for ";" (toggle back)
+
 static void switch_to_host(int k) {
     if (k < 0 || k >= N_HOSTS || k == active_host) return;
 
@@ -145,7 +163,8 @@ static void switch_to_host(int k) {
     bus_send((uint8_t)active_host, TAKO_MSG_KBD,   zero_kbd,   sizeof zero_kbd);
     bus_send((uint8_t)active_host, TAKO_MSG_MOUSE, zero_mouse, sizeof zero_mouse);
 
-    LOG("[hk] switch host %d -> %d\n", active_host, k);
+    LOG("[hk] switch host %d -> %d\n", active_host + 1, k + 1);
+    last_host = active_host;
     active_host = k;
     send_tick();   // tell emulators who's selected now — don't wait for the periodic tick
     // KM only. HDMI matrix routing is a separate, user-driven hotkey (future).
@@ -154,24 +173,65 @@ static void switch_to_host(int k) {
 // --------------------------------------------------------- hotkey FSM (kbd) --
 // Assumes boot keyboard reports: [mods][reserved][k0..k5]. We request boot
 // protocol at mount (below), so this holds. Trade-off: boot = 6KRO, no NKRO.
-enum { HK_IDLE, HK_AWAIT_DIGIT, HK_DRAIN };
-static int     hk_state = HK_IDLE;
+//
+//   IDLE --Hyper+H--> PREFIX_UP --H up--> AWAIT_CMD --key--> DRAIN --all up--> IDLE
+//
+// PREFIX_UP waits for the H to be released before listening, so a held H can't
+// be mistaken for the command key. Modifiers are ignored from here until DRAIN
+// ends; none of them reach any host.
+enum { HK_IDLE, HK_PREFIX_UP, HK_AWAIT_CMD, HK_DRAIN };
+static int      hk_state = HK_IDLE;
 static uint32_t hk_deadline = 0;
 
 static bool kbd_has(const uint8_t *r, uint8_t key) {
     for (int i = 2; i < 8; i++) if (r[i] == key) return true;
     return false;
 }
-static bool kbd_empty(const uint8_t *r) {           // no mods, no keys
-    if (r[0]) return false;
+static bool kbd_no_keys(const uint8_t *r) {         // no non-modifier keys
     for (int i = 2; i < 8; i++) if (r[i]) return false;
     return true;
 }
-// returns 1..9 if a digit key is present, else 0
-static int kbd_digit(const uint8_t *r) {
-    for (int i = 2; i < 8; i++)
-        if (r[i] >= HID_KEY_1 && r[i] <= HID_KEY_9) return r[i] - HID_KEY_1 + 1;
+static bool kbd_empty(const uint8_t *r) {           // no mods, no keys
+    return r[0] == 0 && kbd_no_keys(r);
+}
+static uint8_t kbd_first_key(const uint8_t *r) {
+    for (int i = 2; i < 8; i++) if (r[i]) return r[i];
     return 0;
+}
+
+// Hyper = Ctrl + Shift + Alt + GUI, each from either side.
+static bool mods_hyper(uint8_t m) {
+    bool ctrl  = m & (KEYBOARD_MODIFIER_LEFTCTRL  | KEYBOARD_MODIFIER_RIGHTCTRL);
+    bool shift = m & (KEYBOARD_MODIFIER_LEFTSHIFT | KEYBOARD_MODIFIER_RIGHTSHIFT);
+    bool alt   = m & (KEYBOARD_MODIFIER_LEFTALT   | KEYBOARD_MODIFIER_RIGHTALT);
+    bool gui   = m & (KEYBOARD_MODIFIER_LEFTGUI   | KEYBOARD_MODIFIER_RIGHTGUI);
+    return ctrl && shift && alt && gui;
+}
+
+// The active host has already seen the Hyper mods go down. Tap an inert key
+// under them, then release everything, so the host never sees a bare-mod tap.
+static void mask_prefix_on_host(uint8_t mods) {
+    uint8_t k[TAKO_KBD_LEN] = { mods, 0, HK_MASK_KEY, 0, 0, 0, 0, 0 };
+    bus_send((uint8_t)active_host, TAKO_MSG_KBD, k, sizeof k);
+    k[2] = 0;
+    bus_send((uint8_t)active_host, TAKO_MSG_KBD, k, sizeof k);   // mask key up
+    static const uint8_t zero[TAKO_KBD_LEN] = {0};
+    bus_send((uint8_t)active_host, TAKO_MSG_KBD, zero, sizeof zero);
+}
+
+static void hk_command(uint8_t key) {
+    int cur = active_host;
+    switch (key) {
+    case HID_KEY_SEMICOLON: switch_to_host(last_host);                                break;
+    case HID_KEY_N:         switch_to_host((cur + 1) % HK_CYCLE_HOSTS);               break;
+    case HID_KEY_P:         switch_to_host((cur + HK_CYCLE_HOSTS - 1) % HK_CYCLE_HOSTS); break;
+    default:
+        if (key >= HID_KEY_1 && key <= HID_KEY_9 && key - HID_KEY_1 < N_HOSTS)
+            switch_to_host(key - HID_KEY_1);
+        else
+            LOG("[hk] cancel (key %02X)\n", key);                 // Esc or unknown
+        break;
+    }
 }
 
 // Returns true if this report was consumed by the hotkey machinery (swallow).
@@ -180,30 +240,35 @@ static bool hotkey_consume(const uint8_t *r, uint8_t len, uint32_t now) {
 
     switch (hk_state) {
     case HK_IDLE:
-        if (kbd_has(r, HK_LEADER)) {                // leader pressed -> arm
-            hk_state = HK_AWAIT_DIGIT;
+        if (kbd_has(r, HK_PREFIX_KEY) && mods_hyper(r[0])) {
+            mask_prefix_on_host(r[0]);
+            hk_state = HK_PREFIX_UP;
             hk_deadline = now + HK_TIMEOUT_MS;
-            return true;                            // swallow the leader
+            LOG("[hk] prefix\n");
+            return true;
         }
         return false;                               // normal typing -> forward
 
-    case HK_AWAIT_DIGIT:
-        if ((int32_t)(now - hk_deadline) >= 0) {    // timed out
+    case HK_PREFIX_UP:
+        // Wait for the H to come up; modifiers may stay held (home-row mods
+        // release late, and "hold Hyper, tap H, tap n" should work too).
+        if (kbd_no_keys(r)) hk_state = HK_AWAIT_CMD;
+        return true;
+
+    case HK_AWAIT_CMD:
+        if ((int32_t)(now - hk_deadline) >= 0) {    // too slow: give up
+            LOG("[hk] timeout\n");
             hk_state = HK_IDLE;
             return false;                           // forward this report normally
         }
-        {
-            int d = kbd_digit(r);
-            if (d >= 1 && d <= N_HOSTS) {
-                switch_to_host(d - 1);
-                hk_state = HK_DRAIN;                 // swallow until the chord releases
-            }
-        }
-        return true;                                // swallow while awaiting/after switch
+        if (kbd_no_keys(r)) return true;            // bare modifiers (home-row rolls): wait
+        hk_command(kbd_first_key(r));
+        hk_state = kbd_empty(r) ? HK_IDLE : HK_DRAIN;
+        return true;
 
     case HK_DRAIN:
         if (kbd_empty(r)) hk_state = HK_IDLE;        // all keys up -> resume
-        return true;                                // swallow leftover leader/digit
+        return true;                                // swallow the command key's release
     }
     return false;
 }

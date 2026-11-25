@@ -51,6 +51,22 @@ copy `reader.uf2` onto the `RPI-RP2` drive.
 
 Not yet: any HDMI-matrix hotkey.
 
+## Switching hosts
+
+tmux-style: press the prefix **Hyper+H** (Ctrl+Alt+GUI+Shift+H), then one key:
+
+| Key | Action |
+|---|---|
+| `;` | last host (toggle back and forth) |
+| `1`–`4` | that host |
+| `n` / `p` | next / previous host (cycles through `HK_CYCLE_HOSTS`) |
+| `Esc`, anything else, or 2 s | cancel |
+
+Works on any keyboard — no keyboard firmware changes. The command key can be
+pressed with or without the modifiers still held (home-row mods), and nothing
+from the prefix through the command reaches any host, apart from an inert
+Hyper+F24 tap that stops the OS acting on a bare Hyper/Win tap.
+
 ## Config knobs (top of `reader/reader.c`)
 
 | Macro | Default | Meaning |
@@ -59,7 +75,10 @@ Not yet: any HDMI-matrix hotkey.
 | `PIN_USB_DP` | 0 | PIO-USB host port 0: D+ GP0, D− GP1 |
 | `USE_SECOND_PORT` | 0 | add a second root port on GP2/GP3. **Off** — only port 0 is soldered; use a hub on port 0 until port 1 exists |
 | `BUS_TX_PIN` / `BUS_BAUD` | 8 / 1 Mbps | reader→emulator bus |
-| `HK_LEADER` | `HID_KEY_F24` | hotkey leader (map it in QMK); then digit 1..N |
+| `HK_PREFIX_KEY` | `HID_KEY_H` | switch prefix: **Hyper** (Ctrl+Alt+GUI+Shift) + this key |
+| `HK_TIMEOUT_MS` | 2000 | window for the command key after the prefix |
+| `HK_CYCLE_HOSTS` | 3 | hosts that `n`/`p` cycle through — set to how many emulators are connected |
+| `HK_MASK_KEY` | `HID_KEY_F24` | inert key tapped under Hyper so the host never sees a bare modifier tap |
 | `LIVE_TIMEOUT_MS` | 300 000 | 5 min of no input → go idle / stop ticks |
 | `TICK_PERIOD_MS` | 30 000 | "live" tick cadence (30 s) |
 
@@ -120,6 +139,12 @@ devices through it:
 
 ## Notes / known trade-offs
 
+- **Known issue — hub hot-swap can wedge the reader.** Hubs work (three tested,
+  keyboard + mouse together), but once, unplugging a hub and plugging in a
+  different one left the reader accepting nothing until a full power cycle. It
+  didn't reproduce. Suspect TinyUSB's hub-removal teardown. If it recurs: run the
+  `TAKO_USB_TRACE` build, keep the console logging, and before power-cycling note
+  whether the LED and console still respond. Workaround: power-cycle.
 - **The reader runs at 240 MHz** (`TAKO_SYS_KHZ`, CMake). RP2040-based devices
   (QMK/KMK boards, the Ploopy) answer handshakes in hardware, very fast; at
   120 MHz the PIO-USB host intermittently misses them (and they miss its
