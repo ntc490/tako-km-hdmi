@@ -46,7 +46,7 @@ copy `reader.uf2` onto the `RPI-RP2` drive.
 - **reader** — the brain: PIO-USB host for the keyboard/trackball, hotkey → active
   host, HID forwarding over the 1-wire bus, and the keep-awake "live" tick.
 - **emulator** — one per computer: composite HID keyboard+mouse on the native USB
-  port, replays bus frames addressed to it, taps F13 to keep a non-selected host
+  port, replays bus frames addressed to it, taps Shift to keep a non-selected host
   awake. `build/emulator.uf2`.
 
 Not yet: any HDMI-matrix hotkey.
@@ -64,8 +64,9 @@ tmux-style: press the prefix **Hyper+H** (Ctrl+Alt+GUI+Shift+H), then one key:
 
 Works on any keyboard — no keyboard firmware changes. The command key can be
 pressed with or without the modifiers still held (home-row mods), and nothing
-from the prefix through the command reaches any host, apart from an inert
-Hyper+F24 tap that stops the OS acting on a bare Hyper/Win tap.
+from the prefix through the command reaches any host, apart from an extra
+Right Ctrl tap under Hyper that stops Windows acting on a bare Hyper/Win tap
+(a lone modifier: macOS doesn't beep and terminals print nothing).
 
 ## Config knobs (top of `reader/reader.c`)
 
@@ -78,9 +79,9 @@ Hyper+F24 tap that stops the OS acting on a bare Hyper/Win tap.
 | `HK_PREFIX_KEY` | `HID_KEY_H` | switch prefix: **Hyper** (Ctrl+Alt+GUI+Shift) + this key |
 | `HK_TIMEOUT_MS` | 2000 | window for the command key after the prefix |
 | `HK_CYCLE_HOSTS` | 3 | hosts that `n`/`p` cycle through — set to how many emulators are connected |
-| `HK_MASK_KEY` | `HID_KEY_F24` | inert key tapped under Hyper so the host never sees a bare modifier tap |
-| `LIVE_TIMEOUT_MS` | 300 000 | 5 min of no input → go idle / stop ticks |
-| `TICK_PERIOD_MS` | 30 000 | "live" tick cadence (30 s) |
+| `HK_MASK_MODS` | Right Ctrl, then Left Ctrl, Right/Left Shift | first one not already held is tapped under Hyper so the host never sees a bare modifier tap |
+| `LIVE_TIMEOUT_MS` | 30 000 | 30 s of no input → idle: emulators stop keep-awakes at once |
+| `TICK_PERIOD_MS` | 10 000 | tick cadence, live or idle; emulators treat 25 s of silence as "reader gone" |
 
 ## Bring-up: the debug console
 

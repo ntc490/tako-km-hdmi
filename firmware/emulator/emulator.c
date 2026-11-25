@@ -4,8 +4,8 @@
 // and stays enumerated forever (that's what makes switching instant). Listens on
 // the 1-wire bus for frames from the reader:
 //   - MSG_KBD / MSG_MOUSE addressed to me  -> replay to the host (I'm the active one)
-//   - MSG_TICK (broadcast)                 -> refresh "live" + learn who's selected
-// While live and NOT selected, taps an inert key (F13) to keep this host awake.
+//   - MSG_TICK (broadcast)                 -> learn who's selected + live/idle
+// While live and NOT selected, taps Shift to keep this host awake.
 //
 // Powered from the shared 5 V rail (self-powered); native USB is data-only.
 // Single core — native USB device needs no PIO-USB, so no 120 MHz requirement.
@@ -32,9 +32,11 @@
 #define ITF_KEYBOARD    0
 #define ITF_MOUSE       1
 
-#define TICK_TIMEOUT_MS 90000    // no tick this long -> reader idle/gone -> stop keepalive
+#define TICK_TIMEOUT_MS 25000    // no tick this long (reader sends every 10 s) -> reader gone
 #define KEEPALIVE_MS    30000    // tap the host this often while live & non-selected
-#define KEEPALIVE_KEY   HID_KEY_F13   // inert; never bind it on a host
+// A lone modifier tap: counts as activity on every OS, but macOS doesn't beep
+// and terminals don't print anything (an unbound F13 did both).
+#define KEEPALIVE_MOD   KEYBOARD_MODIFIER_LEFTSHIFT
 
 // TAKO_DEBUG is defined by CMake. The native USB port is the HID device to the
 // host, so the console is UART1 on GP4 (TX) / GP5 (RX, claimed but unused) at
@@ -50,6 +52,7 @@
 static uint8_t          my_addr = 0;
 static volatile bool    selected = false;
 static uint32_t         last_tick_ms = 0;
+static bool             reader_live = false;   // latest tick's live flag
 static uint32_t         last_keepalive_ms = 0;
 
 // ------------------------------------------------------- HID output queue ---
@@ -158,6 +161,7 @@ static void handle_frame(uint8_t addr, uint8_t type, const uint8_t *pl, uint8_t 
     if (type == TAKO_MSG_TICK) {                   // broadcast heartbeat + selection
         last_tick_ms = now;
         if (len >= 1) selected = (pl[0] == my_addr);
+        reader_live = (len < 2) || pl[1];
         return;
     }
 
@@ -209,13 +213,13 @@ static void bus_feed(uint8_t b) {
 
 // ------------------------------------------------------------- keepalive ----
 static void keepalive_task(uint32_t now) {
-    bool live = (uint32_t)(now - last_tick_ms) < TICK_TIMEOUT_MS;
+    bool live = reader_live && (uint32_t)(now - last_tick_ms) < TICK_TIMEOUT_MS;
     if (selected || !live) return;                 // active host stays awake via real input
     if ((uint32_t)(now - last_keepalive_ms) < KEEPALIVE_MS) return;
     if (kbd_q_tail != kbd_q_head) return;          // let queued reports go first
 
-    // Inert F13 tap: press + release, through the same queue as real reports.
-    uint8_t press[TAKO_KBD_LEN] = { 0, 0, KEEPALIVE_KEY, 0, 0, 0, 0, 0 };
+    // Shift tap: press + release, through the same queue as real reports.
+    uint8_t press[TAKO_KBD_LEN] = { KEEPALIVE_MOD, 0, 0, 0, 0, 0, 0, 0 };
     uint8_t release[TAKO_KBD_LEN] = { 0 };
     kbd_push(press);
     kbd_push(release);

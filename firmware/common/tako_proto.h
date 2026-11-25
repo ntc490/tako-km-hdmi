@@ -18,7 +18,8 @@
 enum {
     TAKO_MSG_KBD   = 0x01,   // payload = boot keyboard report, 8 bytes (see TAKO_KBD_LEN)
     TAKO_MSG_MOUSE = 0x02,   // payload = canonical mouse report (see TAKO_MOUSE_LEN)
-    TAKO_MSG_TICK  = 0x10,   // payload = [active_host_index] — "live" heartbeat + who's selected
+    TAKO_MSG_TICK  = 0x10,   // payload = [active_host_index, live] — heartbeat + who's selected;
+                             // live=0: user idle, stop keep-awakes (1-byte form = live)
 };
 
 // Fixed payload layouts. The reader normalises whatever the real device sends

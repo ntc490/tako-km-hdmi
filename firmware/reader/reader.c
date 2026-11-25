@@ -4,7 +4,7 @@
 //   - USB HOST for the real keyboard + trackball (Pico-PIO-USB)
 //   - detect the switch hotkey and change the active host
 //   - forward HID reports to the ACTIVE emulator over the 1-wire UART bus
-//   - broadcast a periodic "live" tick while input is flowing (keep-awake)
+//   - broadcast a periodic tick: who's selected + whether input is recent (keep-awake)
 //
 // HDMI matrix (video) switching is deliberately NOT here — it's slow and driven
 // by its own separate hotkey, decoupled from KM switching. (Future work.)
@@ -62,11 +62,9 @@
 
 // Keep-awake timing (see docs: activity-driven, sleeps when idle).
 // TODO: make these runtime-configurable later.
-#define LIVE_TIMEOUT_MS    300000     // 5 min of no input -> go idle (stop ticks)
-#define TICK_PERIOD_MS     30000      // "live" tick cadence while live (30 s)
+#define LIVE_TIMEOUT_MS    30000      // 30 s of no input -> idle: emulators stop keep-awakes
+#define TICK_PERIOD_MS     10000      // tick cadence, live or idle (emulator times out at 25 s)
 
-// Hotkey: a leader key (map it in QMK to something inert like F24), then a
-// digit 1..N selects the host. Leader + digit are swallowed (not typed).
 // Switch hotkey, tmux-style: a PREFIX chord, then one command key.
 //   prefix = Hyper+H (Ctrl+Alt+GUI+Shift, either side of each, + H)
 //   then:  1..N  -> that host        ;  -> last (previous) host
@@ -76,10 +74,14 @@
 // roll), and everything from the prefix through the command is swallowed.
 #define HK_PREFIX_KEY      HID_KEY_H
 #define HK_TIMEOUT_MS      2000       // window for the command key after the prefix
-// Sent to the host, with the Hyper mods still down, the moment the prefix is
-// recognised: the host sees "Hyper+F24" instead of a bare Hyper tap (a lone Win
-// tap opens Start; a lone Hyper opens Office on Windows). Keep it unbound.
-#define HK_MASK_KEY        HID_KEY_F24
+// Tapped on the host, with the Hyper mods still down, the moment the prefix is
+// recognised, so the host never sees a bare Hyper tap (a lone Win tap opens
+// Start; a lone Hyper opens Office on Windows). A modifier rather than a key
+// like F24: macOS beeps on unbound keys and terminals print them as escape
+// junk; a lone modifier tap does neither. If it's already held (both Ctrls
+// down), the next free one in HK_MASK_MODS is used.
+#define HK_MASK_MODS       { KEYBOARD_MODIFIER_RIGHTCTRL, KEYBOARD_MODIFIER_LEFTCTRL, \
+                             KEYBOARD_MODIFIER_RIGHTSHIFT, KEYBOARD_MODIFIER_LEFTSHIFT }
 
 // Hosts reachable with n/p (cycling). The bus is send-only, so the reader can't
 // discover which emulators exist: set this to how many are actually connected,
@@ -147,9 +149,12 @@ static void bus_send(uint8_t addr, uint8_t type, const uint8_t *payload, uint8_t
     uart_write_blocking(BUS_UART, f, 5u + len);
 }
 
+static bool live_now = true;               // input within LIVE_TIMEOUT_MS (app_loop)
+
 static void send_tick(void) {
-    uint8_t active = (uint8_t)active_host;   // tick doubles as the "who's selected" announce
-    bus_send(TAKO_ADDR_BROADCAST, TAKO_MSG_TICK, &active, 1);
+    // Tick doubles as the "who's selected" announce, plus the live/idle flag.
+    uint8_t pl[2] = { (uint8_t)active_host, (uint8_t)live_now };
+    bus_send(TAKO_ADDR_BROADCAST, TAKO_MSG_TICK, pl, sizeof pl);
 }
 
 static int last_host = 0;                  // for ";" (toggle back)
@@ -208,13 +213,18 @@ static bool mods_hyper(uint8_t m) {
     return ctrl && shift && alt && gui;
 }
 
-// The active host has already seen the Hyper mods go down. Tap an inert key
-// under them, then release everything, so the host never sees a bare-mod tap.
+// The active host has already seen the Hyper mods go down. Tap one more
+// modifier under them, then release everything, so the host never sees a
+// bare-mod tap.
 static void mask_prefix_on_host(uint8_t mods) {
-    uint8_t k[TAKO_KBD_LEN] = { mods, 0, HK_MASK_KEY, 0, 0, 0, 0, 0 };
-    bus_send((uint8_t)active_host, TAKO_MSG_KBD, k, sizeof k);
-    k[2] = 0;
-    bus_send((uint8_t)active_host, TAKO_MSG_KBD, k, sizeof k);   // mask key up
+    static const uint8_t cand[] = HK_MASK_MODS;
+    uint8_t extra = 0;
+    for (unsigned i = 0; i < sizeof cand && !extra; i++)
+        if (!(mods & cand[i])) extra = cand[i];
+    uint8_t k[TAKO_KBD_LEN] = { (uint8_t)(mods | extra), 0, 0, 0, 0, 0, 0, 0 };
+    bus_send((uint8_t)active_host, TAKO_MSG_KBD, k, sizeof k);   // mask mod down
+    k[0] = mods;
+    bus_send((uint8_t)active_host, TAKO_MSG_KBD, k, sizeof k);   // mask mod up
     static const uint8_t zero[TAKO_KBD_LEN] = {0};
     bus_send((uint8_t)active_host, TAKO_MSG_KBD, zero, sizeof zero);
 }
@@ -441,10 +451,13 @@ static void app_loop(void) {
             handle_evt(&ev, now);
         trace_drain();
 
-        // "live" tick: broadcast while input is recent; stops when you go idle,
-        // which lets every host fall to its own sleep/lock timer.
+        // Tick: always sent, carrying live/idle. A change is announced at once,
+        // so keep-awakes stop the moment you go idle and every host falls to its
+        // own sleep/lock timer; no ticks at all means the reader is gone.
         bool live = (uint32_t)(now - last_input_ms) < LIVE_TIMEOUT_MS;
-        if (live && (uint32_t)(now - last_tick_ms) >= TICK_PERIOD_MS) {
+        if (live != live_now || (uint32_t)(now - last_tick_ms) >= TICK_PERIOD_MS) {
+            if (live != live_now) LOG("[live] %s\n", live ? "active" : "idle");
+            live_now = live;
             send_tick();
             last_tick_ms = now;
         }

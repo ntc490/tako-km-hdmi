@@ -16,19 +16,21 @@ mid-task). One keyboard's activity now keeps your whole desk awake.
 ### The mechanism
 
 - The **reader** holds a **`live` / `idle`** state, refreshed by **any input** it
-  receives (real keys, trackball). While `live` it broadcasts a periodic
-  **"live" tick** (every 30 s).
+  receives (real keys, trackball); 30 s without input → `idle`. It broadcasts a
+  **tick** every 10 s carrying who's selected and the `live`/`idle` flag, and
+  sends one immediately whenever the flag changes.
 - **Selected emulator:** forwards the reader's stream to its host — your real
   typing/mousing keeps the active host awake, nothing special needed.
-- **Non-selected emulators:** self-generate an inert keepalive (an unused key like
-  F13/F15, or a 0-movement mouse report) while they hear "live" ticks.
+- **Non-selected emulators:** tap Shift every 30 s while the latest tick says
+  `live`. A lone modifier counts as activity on every OS but types nothing — an
+  unbound F-key made macOS beep and left `~` junk in terminals.
 
 Two mutually-exclusive modes; no host is ever double-keepalived:
 
 | Mode | Behavior | Host stays awake via |
 |---|---|---|
 | **Selected** | forwards the reader's stream | your real input |
-| **Non-selected** | self-keepalive while it hears "live" ticks | self keepalive |
+| **Non-selected** | self-keepalive while ticks say `live` | self keepalive |
 
 ### Optional: presence-capable keyboard
 
@@ -43,14 +45,15 @@ Tako itself later) — the box needs nothing extra for the base mode.
 
 ### Fail-safe (dead-man's switch)
 
-Emulators **time out** (~90 s — a couple of missed 30 s ticks, so one dropped tick ≠ a lock) if the "live"
-tick stops. So when input stops — you go idle (or leave, with a presence keyboard),
-or the reader hangs / loses power / the bus breaks — ticks stop, keepalives stop,
+Keepalives stop the moment a tick says `idle`. Emulators also **time out**
+(25 s — two missed 10 s ticks, so one dropped tick ≠ a lock) if ticks stop
+altogether. So when input stops — you go idle (or leave, with a presence
+keyboard), or the reader hangs / loses power / the bus breaks — keepalives stop,
 and every host falls back to its own sleep/lock timer.
 
 ```
 you're active     → reader "live" → ticks → non-selected keepalive; active host via real input → all awake
-you go idle/leave → reader "idle" → ticks stop → non-selected time out; active host gets nothing → all sleep/lock
+you go idle/leave → reader "idle" → idle tick → non-selected stop at once; active host gets nothing → all sleep/lock
 reader hang / power loss / bus break → ticks stop → all sleep/lock
 ```
 
@@ -102,8 +105,9 @@ loop:
   parse keyboard report:
     if hotkey chord:        change active k; emit SET SW to matrix; (LED update in v2)
     else:                   send report to emulator[k]  (addr k)
-  every 30 s while (now - live-timer < LIVE_TIMEOUT):   // LIVE_TIMEOUT = 5 min
-                            broadcast "live" tick (addr 0xFF)
+  live = (now - live-timer < LIVE_TIMEOUT)               // LIVE_TIMEOUT = 30 s
+  every 10 s, or when live changes:
+                            broadcast tick [active k, live] (addr 0xFF)
 ```
 
 ## Emulator state machine (plan)
@@ -115,9 +119,9 @@ tud_suspend_cb  → host asleep/off (bus idle)
 tud_resume_cb   → host woke
 loop:
   on bus msg addr==me, type==report:  emit HID report to host   (selected mode)
-  on bus msg addr==0xFF, type==tick:  refresh live-timer; selected = (payload == my strap addr)
-  if NOT selected AND (now - live-timer < TICK_TIMEOUT):
-        every K ms: emit inert keepalive (F13/F15 or 0-move mouse) to host
+  on bus msg addr==0xFF, type==tick:  refresh tick-timer; selected = (k == my strap addr); save live
+  if NOT selected AND live AND (now - tick-timer < TICK_TIMEOUT):   // TICK_TIMEOUT = 25 s
+        every 30 s: tap Shift to host
   if suspended AND have input to deliver:  tud_remote_wakeup()  (wakes S3 hosts)
 ```
 
@@ -132,5 +136,5 @@ loop:
 - **Remote wakeup** only wakes **S3** hosts (VBUS present, bus suspended). S5/off
   needs Wake-on-LAN or the power button — out of scope (keepalives keep hosts
   locked-but-running, not off).
-- Pick a keepalive keycode you never bind anywhere (F13–F24 are safe). If you
-  later bind it, switch the keepalive to a 0-movement mouse report.
+- Keep the keepalive a lone modifier tap (Shift). Unbound F-keys aren't inert:
+  macOS beeps on them and terminals turn them into escape sequences.
