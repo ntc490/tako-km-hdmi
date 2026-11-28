@@ -5,8 +5,9 @@
 // the 1-wire bus for frames from the reader:
 //   - MSG_KBD / MSG_MOUSE addressed to me  -> replay to the host (I'm the active one)
 //   - MSG_TICK (broadcast)                 -> learn who's selected + live/idle
-//   - MSG_WAKE addressed to me             -> toggle keep-awake (saved in flash)
-// While live, NOT selected and keep-awake is on, taps Shift to keep this host awake.
+//   - MSG_WAKE addressed to me             -> toggle session membership
+// While live, NOT selected and in the session, taps Shift to keep this host awake.
+// See "session" below for how a host joins and leaves.
 //
 // Powered from the shared 5 V rail (self-powered); native USB is data-only.
 // Single core — native USB device needs no PIO-USB, so no 120 MHz requirement.
@@ -18,8 +19,6 @@
 #include "pico/stdlib.h"
 #include "hardware/uart.h"
 #include "hardware/gpio.h"
-#include "hardware/flash.h"
-#include "hardware/sync.h"
 #include "tusb.h"
 #include "tako_proto.h"
 
@@ -41,6 +40,12 @@
 // and terminals don't print anything (an unbound F13 did both).
 #define KEEPALIVE_MOD   KEYBOARD_MODIFIER_LEFTSHIFT
 
+// Session (see below). The host's own lock timer is assumed, not measured.
+// TODO: make HOST_LOCK_MS settable per host.
+#define HOST_LOCK_MS    (5u * 60u * 1000u)   // host locks after this long without input
+#define LOCK_MARGIN_MS  15000                // leave the session this much before it does
+#define JOIN_PRESSES    3                    // real key presses that make a host join
+
 // TAKO_DEBUG is defined by CMake. The native USB port is the HID device to the
 // host, so the console is UART1 on GP4 (TX) / GP5 (RX, claimed but unused) at
 // 115200 8N1. GP0 stays reserved for the future LED-status return, and the bus
@@ -57,50 +62,14 @@ static volatile bool    selected = false;
 static uint32_t         last_tick_ms = 0;
 static bool             reader_live = false;   // latest tick's live flag
 static uint32_t         last_keepalive_ms = 0;
-static uint32_t         last_input_ms = 0;     // last KBD/MOUSE frame for this host
-
-// ------------------------------------------------- keep-awake setting -------
-// Whether this host is kept awake while you're on another one. Toggled with
-// Hyper+H w and kept in the last flash sector, so it survives power cycles.
-// Erasing a sector stops the CPU for ~50 ms; the USB hardware NAKs the host
-// meanwhile (harmless), but bus frames arriving then are lost. So the save
-// waits until no KBD/MOUSE frame has arrived for WAKE_SAVE_QUIET_MS — a lost
-// key-up would stick a key.
-#define WAKE_FLASH_OFS      (PICO_FLASH_SIZE_BYTES - FLASH_SECTOR_SIZE)
-#define WAKE_MAGIC          0x54414B57u            // "TAKW"
-#define WAKE_SAVE_QUIET_MS  1000
-
-typedef struct { uint32_t magic; uint32_t on; } wake_rec_t;
-
-static bool wake_on = true;                         // default: kept awake (old behaviour)
-static bool wake_dirty = false;
-
-static void wake_load(void) {
-    const wake_rec_t *r = (const wake_rec_t *)(XIP_BASE + WAKE_FLASH_OFS);
-    if (r->magic == WAKE_MAGIC) wake_on = (r->on != 0);
-}
-
-static void wake_save(void) {
-    const wake_rec_t *r = (const wake_rec_t *)(XIP_BASE + WAKE_FLASH_OFS);
-    if (r->magic == WAKE_MAGIC && (r->on != 0) == wake_on) return;   // no wear
-    static uint8_t page[FLASH_PAGE_SIZE];
-    memset(page, 0xFF, sizeof page);
-    wake_rec_t rec = { WAKE_MAGIC, wake_on };
-    memcpy(page, &rec, sizeof rec);
-    uint32_t irq = save_and_disable_interrupts();   // single core: nothing else runs
-    flash_range_erase(WAKE_FLASH_OFS, FLASH_SECTOR_SIZE);
-    flash_range_program(WAKE_FLASH_OFS, page, FLASH_PAGE_SIZE);
-    restore_interrupts(irq);
-    LOG("[wake] saved: %s\n", wake_on ? "on" : "off");
-}
-
 // ------------------------------------------------------------------ LED ------
-// Normally on = this host is selected. A toggle overrides it briefly:
-// three quick flashes = keep-awake on, one long flash = off. Each pattern
+// Normally on = this host is selected. Joining or leaving the session overrides
+// it briefly: three quick flashes = joined, one long flash = left. Each pattern
 // starts and ends dark so it reads clearly against a solid "selected" LED.
 typedef struct { bool on; uint16_t ms; } led_step_t;
-static const led_step_t LED_WAKE_ON[]  = { {0,300}, {1,120}, {0,120}, {1,120}, {0,120}, {1,120}, {0,300} };
-static const led_step_t LED_WAKE_OFF[] = { {0,300}, {1,900}, {0,300} };
+static const led_step_t LED_JOIN[]  = { {0,300}, {1,120}, {0,120}, {1,120}, {0,120}, {1,120}, {0,300} };
+static const led_step_t LED_LEAVE[] = { {0,300}, {1,900}, {0,300} };
+#define LED_PLAY(pat, now)  led_play(pat, sizeof pat / sizeof *pat, now)
 static const led_step_t *led_pat = NULL;
 static uint8_t  led_len, led_idx;
 static uint32_t led_step_ms;
@@ -115,6 +84,50 @@ static void led_task(uint32_t now) {
         if (++led_idx == led_len) led_pat = NULL;   // done: back to "selected"
     }
     gpio_put(LED_PIN, led_pat ? led_pat[led_idx].on : selected);
+}
+
+// --------------------------------------------------------------- session ----
+// Only hosts you're actually using get keep-awake taps, so a machine sitting at
+// its login screen (or headless) isn't woken every 30 s.
+//   join:  JOIN_PRESSES real key presses forwarded to it, or Hyper+H w
+//   leave: host suspends (asleep) or unmounts (off/unplugged), Hyper+H w, or
+//          nothing sent to it for HOST_LOCK_MS - LOCK_MARGIN_MS.
+// The last rule models the host's own lock timer: every input it gets comes
+// from us (forwarded reports and our Shift taps), so we know exactly how long
+// it has been idle. If something else keeps it awake (its own keyboard, a
+// video), it just leaves early — it is never tapped after it has locked.
+// Membership is RAM only: a reboot starts with no session.
+static bool     in_session = false;
+static uint8_t  join_presses = 0;
+static uint32_t last_sent_ms = 0;          // last report actually sent to the host
+static uint8_t  prev_kbd[TAKO_KBD_LEN];    // last KBD frame from the reader
+
+static void session_set(bool on, const char *why) {
+    join_presses = 0;
+    if (on == in_session) return;
+    in_session = on;
+    LOG("[session] %s (%s)\n", on ? "joined" : "left", why);
+    uint32_t now = to_ms_since_boot(get_absolute_time());
+    if (on) LED_PLAY(LED_JOIN, now); else LED_PLAY(LED_LEAVE, now);
+}
+
+// Count key presses: keycodes in this report that weren't in the previous one.
+// Modifier-only changes don't count (that includes the reader's Hyper mask tap).
+static void session_count_presses(const uint8_t *r) {
+    for (int i = 2; i < TAKO_KBD_LEN; i++) {
+        if (!r[i]) continue;
+        bool was_down = false;
+        for (int j = 2; j < TAKO_KBD_LEN; j++) if (prev_kbd[j] == r[i]) was_down = true;
+        if (!was_down && !in_session && ++join_presses >= JOIN_PRESSES)
+            session_set(true, "typing");
+    }
+    memcpy(prev_kbd, r, TAKO_KBD_LEN);
+}
+
+static void session_task(uint32_t now) {
+    if ((uint32_t)(now - last_sent_ms) < HOST_LOCK_MS - LOCK_MARGIN_MS) return;
+    if (in_session) session_set(false, "host idle, about to lock");
+    join_presses = 0;                       // stale presses don't add up across days
 }
 
 // ------------------------------------------------------- HID output queue ---
@@ -174,7 +187,8 @@ static void hid_flush(void) {
     if (!tud_mounted() || tud_suspended()) return;
 
     if (kbd_q_tail != kbd_q_head && tud_hid_n_ready(ITF_KEYBOARD)) {
-        tud_hid_n_report(ITF_KEYBOARD, 0, kbd_q[kbd_q_tail & (KBD_Q_LEN - 1)], TAKO_KBD_LEN);
+        if (tud_hid_n_report(ITF_KEYBOARD, 0, kbd_q[kbd_q_tail & (KBD_Q_LEN - 1)], TAKO_KBD_LEN))
+            last_sent_ms = to_ms_since_boot(get_absolute_time());
         kbd_q_tail++;
     }
 
@@ -185,7 +199,8 @@ static void hid_flush(void) {
         uint8_t btn = btn_pending ? btn_q[btn_q_tail++ & (BTN_Q_LEN - 1)] : m_btn_cur;
         uint8_t m[TAKO_MOUSE_LEN] = { btn, (uint8_t)take(&m_dx), (uint8_t)take(&m_dy),
                                       (uint8_t)take(&m_wheel), (uint8_t)take(&m_pan) };
-        tud_hid_n_report(ITF_MOUSE, 0, m, TAKO_MOUSE_LEN);
+        if (tud_hid_n_report(ITF_MOUSE, 0, m, TAKO_MOUSE_LEN))
+            last_sent_ms = to_ms_since_boot(get_absolute_time());
 #if TAKO_DEBUG
         mouse_sent++;
 #endif
@@ -234,14 +249,9 @@ static void handle_frame(uint8_t addr, uint8_t type, const uint8_t *pl, uint8_t 
     if (addr != my_addr) return;                   // KBD/MOUSE only reach the active host
 
     if (type == TAKO_MSG_WAKE) {
-        wake_on = !wake_on;
-        wake_dirty = true;
-        LOG("[wake] keep-awake %s\n", wake_on ? "on" : "off");
-        if (wake_on) led_play(LED_WAKE_ON,  sizeof LED_WAKE_ON  / sizeof *LED_WAKE_ON,  now);
-        else         led_play(LED_WAKE_OFF, sizeof LED_WAKE_OFF / sizeof *LED_WAKE_OFF, now);
+        session_set(!in_session, "Hyper+H w");
         return;
     }
-    last_input_ms = now;
 
     // If the host is suspended, wake it first; this report will follow shortly.
     if (tud_suspended()) { tud_remote_wakeup(); LOG("[usb] wake\n"); return; }
@@ -251,11 +261,17 @@ static void handle_frame(uint8_t addr, uint8_t type, const uint8_t *pl, uint8_t 
     // any jitter), so nothing is sent from here: frames are queued/accumulated
     // and hid_flush() sends them whenever an endpoint is free. A short frame
     // means a reader-side bug, not a device quirk to paper over — drop it loudly.
+    // Accepted frames count as input to the host now, not when hid_flush sends
+    // them: otherwise the press that makes a long-idle host join would be seen
+    // by session_task as "still idle" and it would leave again at once.
     if (type == TAKO_MSG_KBD) {
         if (len < TAKO_KBD_LEN) { LOG("[bus] short kbd frame: %u\n", len); return; }
+        last_sent_ms = now;
+        session_count_presses(pl);
         kbd_push(pl);
     } else if (type == TAKO_MSG_MOUSE) {
         if (len < TAKO_MOUSE_LEN) { LOG("[bus] short mouse frame: %u\n", len); return; }
+        last_sent_ms = now;
         mouse_add(pl);
     }
 }
@@ -290,7 +306,7 @@ static void bus_feed(uint8_t b) {
 // ------------------------------------------------------------- keepalive ----
 static void keepalive_task(uint32_t now) {
     bool live = reader_live && (uint32_t)(now - last_tick_ms) < TICK_TIMEOUT_MS;
-    if (selected || !live || !wake_on) return;     // active host stays awake via real input
+    if (selected || !live || !in_session) return;  // active host stays awake via real input
     if ((uint32_t)(now - last_keepalive_ms) < KEEPALIVE_MS) return;
     if (kbd_q_tail != kbd_q_head) return;          // let queued reports go first
 
@@ -315,12 +331,11 @@ int main(void) {
     uart_set_format(BUS_UART, 8, 1, UART_PARITY_NONE);
     uart_set_fifo_enabled(BUS_UART, true);
 
-    wake_load();
     tud_init(BOARD_TUD_RHPORT);
     last_tick_ms = to_ms_since_boot(get_absolute_time());
 
-    LOG("\n[tako] emulator up — addr %u, bus RX GP%d @ %d baud, keep-awake %s\n",
-        my_addr, BUS_RX_PIN, BUS_BAUD, wake_on ? "on" : "off");
+    LOG("\n[tako] emulator up — addr %u, bus RX GP%d @ %d baud\n",
+        my_addr, BUS_RX_PIN, BUS_BAUD);
 
     for (;;) {
         tud_task();
@@ -329,12 +344,18 @@ int main(void) {
         uint32_t now = to_ms_since_boot(get_absolute_time());
         keepalive_task(now);
         log_task(now);
-        if (wake_dirty && (uint32_t)(now - last_input_ms) >= WAKE_SAVE_QUIET_MS) {
-            wake_dirty = false;
-            wake_save();
-        }
+        session_task(now);
         led_task(now);
     }
+}
+
+// ---- TinyUSB device state: asleep or gone ends the session ------------------
+void tud_suspend_cb(bool remote_wakeup_en) {
+    (void)remote_wakeup_en;
+    session_set(false, "host asleep");
+}
+void tud_umount_cb(void) {
+    session_set(false, "host off or unplugged");
 }
 
 // ---- required TinyUSB HID device callbacks (stubs for now) ------------------

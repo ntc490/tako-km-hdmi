@@ -60,7 +60,7 @@ tmux-style: press the prefix **Hyper+H** (Ctrl+Alt+GUI+Shift+H), then one key:
 | `;` | last host (toggle back and forth) |
 | `1`–`4` | that host |
 | `n` / `p` | next / previous host (cycles through `HK_CYCLE_HOSTS`) |
-| `w` | toggle keep-awake for the current host (see below) |
+| `w` | add/remove the current host from the keep-awake session (see below) |
 | `Esc`, anything else, or 2 s | cancel |
 
 Works on any keyboard — no keyboard firmware changes. The command key can be
@@ -69,15 +69,15 @@ from the prefix through the command reaches any host, apart from an extra
 Right Ctrl tap under Hyper that stops Windows acting on a bare Hyper/Win tap
 (a lone modifier: macOS doesn't beep and terminals print nothing).
 
-### Keep-awake per host
+### Keep-awake session
 
-By default every host is kept awake while you're active on another one.
-`Hyper+H w` toggles that for the host you're on; its emulator's LED answers
-with **three quick flashes = on** or **one long flash = off**. A host that's
-off is left alone when you switch away, so it sleeps on its own timer. The
-setting lives in that emulator's flash (last sector) and survives power cycles;
-it's saved once the bus has been quiet for 1 s, since the ~50 ms flash erase
-drops bus frames.
+Only hosts you're using are kept awake while you work on another one. A host
+**joins** when you type on it (3 key presses) and **leaves** when it sleeps,
+turns off, or has had no input for just under its lock time (5 min for now:
+`HOST_LOCK_MS` in `emulator/emulator.c`). `Hyper+H w` adds or removes the
+host you're on by hand. Its emulator's LED shows **three quick flashes =
+joined**, **one long flash = left**. Nothing is saved; a reboot starts empty.
+See [docs/firmware.md](../docs/firmware.md) for the reasoning.
 
 ## Config knobs (top of `reader/reader.c`)
 

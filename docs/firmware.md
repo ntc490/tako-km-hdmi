@@ -2,10 +2,11 @@
 
 ## Keep-awake / heartbeat model (the core spec)
 
-**Tako's standout feature:** it keeps **every connected host awake while you're
-working** — not just the one you're using — and it does this with **any keyboard**,
-no special hardware. As long as you're at the desk using it, all connected machines
-stay out of sleep; when you go idle, they wind down and lock on their own timers.
+**Tako's standout feature:** it keeps **every host you're working on awake** —
+not just the one you're using — and it does this with **any keyboard**, no
+special hardware. As long as you're at the desk using it, the machines in your
+session stay out of sleep; when you go idle, they wind down and lock on their own
+timers. Machines you haven't logged into are left alone.
 That "awake while active, sleeps/locks when idle" behavior is exactly what
 corporate security policies **require** — so this is the base mode, not a bypass.
 
@@ -22,7 +23,7 @@ mid-task). One keyboard's activity now keeps your whole desk awake.
 - **Selected emulator:** forwards the reader's stream to its host — your real
   typing/mousing keeps the active host awake, nothing special needed.
 - **Non-selected emulators:** tap Shift every 30 s while the latest tick says
-  `live`. A lone modifier counts as activity on every OS but types nothing — an
+  `live` **and their host is in the session** (below). A lone modifier counts as activity on every OS but types nothing — an
   unbound F-key made macOS beep and left `~` junk in terminals.
 
 Two mutually-exclusive modes; no host is ever double-keepalived:
@@ -30,12 +31,28 @@ Two mutually-exclusive modes; no host is ever double-keepalived:
 | Mode | Behavior | Host stays awake via |
 |---|---|---|
 | **Selected** | forwards the reader's stream | your real input |
-| **Non-selected** | self-keepalive while ticks say `live` (and keep-awake is on) | self keepalive |
+| **Non-selected** | self-keepalive while ticks say `live` and it's in the session | self keepalive |
 
-Each host can be taken out of keep-awake with **Hyper+H w** (toggle, sent to
-the active host as a `wake` message). The emulator owns the setting and keeps
-it in flash, so the reader never writes flash: an erase would stall its
-software USB host long enough to upset devices. Default: on.
+### The session: which hosts get keepalives
+
+A host at its login screen, or with no display, shouldn't be tapped: its screen
+would light up for a moment every 30 s. So only hosts you're actually using are
+kept awake. Each emulator decides for its own host (RAM only; a reboot starts
+with no session):
+
+- **Join:** 3 real key presses forwarded to it (modifier-only reports don't
+  count), or **Hyper+H w**. Typing a password at the lock screen is enough.
+- **Leave:** the host suspends (asleep) or unmounts (off / unplugged), **Hyper+H w**,
+  or nothing has been sent to it for `HOST_LOCK_MS` − 15 s.
+
+The last rule models the host's own lock timer. Every input the host gets comes
+from its emulator (forwarded reports and Shift taps), so the emulator knows
+exactly how long it has been idle, and leaves just before it locks. If something
+else keeps the host awake (its built-in keyboard, a video), it just leaves early;
+it's never tapped after it has locked. You rejoin by typing on it, which you do
+anyway to unlock it. `HOST_LOCK_MS` is a fixed 5 min for now (to become
+settable per host). The LED shows **three quick flashes = joined**, **one long
+flash = left**.
 
 ### Optional: presence-capable keyboard
 
@@ -75,7 +92,7 @@ Single UART wire, **reader → all emulators** (TX-only in v1). Address-framed:
   immediate tick on every switch so selection is crisp.
 
 Message types (v1): **HID report** (to active `k`), **live tick** (broadcast),
-**wake toggle** (to active `k`, no payload).
+**session toggle** (`wake`, to active `k`, no payload).
 F13/F15 never travels the bus as its own message — it rides inside the forwarded
 HID report to the selected emulator.
 
@@ -126,8 +143,11 @@ tud_resume_cb   → host woke
 loop:
   on bus msg addr==me, type==report:  emit HID report to host   (selected mode)
   on bus msg addr==0xFF, type==tick:  refresh tick-timer; selected = (k == my strap addr); save live
-  on bus msg addr==me, type==wake:    flip keep-awake; LED 3 quick = on / 1 long = off; save to flash when bus quiet 1 s
-  if NOT selected AND live AND keep-awake AND (now - tick-timer < TICK_TIMEOUT):   // TICK_TIMEOUT = 25 s
+  on bus msg addr==me, type==wake:    toggle session; LED 3 quick = joined / 1 long = left
+  on KBD frame:                       count new key presses; 3 -> join session
+  on report sent to host:             idle-timer = now
+  if now - idle-timer >= HOST_LOCK - 15 s, or suspend, or umount:  leave session
+  if NOT selected AND live AND in session AND (now - tick-timer < TICK_TIMEOUT):   // TICK_TIMEOUT = 25 s
         every 30 s: tap Shift to host
   if suspended AND have input to deliver:  tud_remote_wakeup()  (wakes S3 hosts)
 ```
