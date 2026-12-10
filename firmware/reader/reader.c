@@ -90,12 +90,47 @@
 #define HK_CYCLE_HOSTS     3
 
 // --------------------------------------------------------------- logging ----
-// TAKO_DEBUG is defined by CMake; the console is UART0 on GP12/GP13 (NOT the
-// SDK default GP0/GP1 — those are the PIO-USB port). Core0 only.
+// TAKO_DEBUG is defined by CMake. The console is a TX-only UART on PIO1, out
+// GP14 at 115200 8N1: Pico-PIO-USB owns PIO0, and hardware UART0 (GP12/GP13)
+// is kept for the HDMI matrix. Core0 only.
+#define DEBUG_TX_PIN       14         // GP14 (pin 19)
+#define DEBUG_BAUD         115200
+
 #if TAKO_DEBUG
 #define LOG(...)   printf(__VA_ARGS__)
+#include "hardware/pio.h"
+#include "pico/stdio/driver.h"
+#include "debug_uart_tx.pio.h"
+
+static PIO  dbg_pio = pio1;
+static int  dbg_sm  = -1;
+
+static void dbg_out_chars(const char *buf, int len) {
+    // Blocks when the 8-deep FIFO is full (~87 us per byte), like the hardware
+    // UART did when its 32-byte FIFO filled.
+    for (int i = 0; i < len; i++)
+        pio_sm_put_blocking(dbg_pio, (uint)dbg_sm, (uint8_t)buf[i]);
+}
+
+static stdio_driver_t dbg_stdio = {
+    .out_chars = dbg_out_chars,
+#if PICO_STDIO_ENABLE_CRLF_SUPPORT
+    .crlf_enabled = true,                       // "\n" -> "\r\n" for terminals
+#endif
+};
+
+// After set_sys_clock_khz(): the bit timing is derived from clk_sys.
+static void debug_console_init(void) {
+    if (!pio_can_add_program(dbg_pio, &debug_uart_tx_program)) return;
+    dbg_sm = pio_claim_unused_sm(dbg_pio, false);
+    if (dbg_sm < 0) return;
+    uint offset = pio_add_program(dbg_pio, &debug_uart_tx_program);
+    debug_uart_tx_program_init(dbg_pio, (uint)dbg_sm, offset, DEBUG_TX_PIN, DEBUG_BAUD);
+    stdio_set_driver_enabled(&dbg_stdio, true);
+}
 #else
 #define LOG(...)   ((void)0)
+static inline void debug_console_init(void) {}
 #endif
 
 // ---------------------------------------------------- HID interface table ---
@@ -621,7 +656,8 @@ int main(void) {
     sleep_ms(2);
 #endif
     set_sys_clock_khz(TAKO_SYS_KHZ, true);
-    stdio_init_all();                                         // debug UART on GP12/GP13
+    stdio_init_all();
+    debug_console_init();                                     // PIO1 UART TX on GP14
 
     gpio_init(LED_PIN);
     gpio_set_dir(LED_PIN, GPIO_OUT);

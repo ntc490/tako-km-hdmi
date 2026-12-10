@@ -117,16 +117,9 @@ so the monitors don't power-cycle on every switch.
   The matrix is the source of truth, because its front panel or IR remote can
   change routing behind Tako's back. Match the routing against the mode table
   to know the current mode, or "custom" if nothing matches. No flash needed.
-- **The debug console has to move off GP12/GP13.** UART1 is taken (TX = bus, RX
-  reserved for the return line), so the options are:
-  1. **A PIO TX-only UART on a spare pin**, such as GP16: one state machine and
-     about 4 instructions. Check whether Pico-PIO-USB leaves room (it uses PIO0
-     for TX and PIO1 for RX). Preferred.
-  2. **USB CDC on the reader's native port**: TinyUSB runs device and host
-     together, and Pico-PIO-USB ships a `host_hid_to_device_cdc` example. The
-     catch is that the native port must then be plugged into a computer while
-     debugging, and powering the rail from a laptop is marginal (rail sags with
-     the RGB keyboard).
+- **Debug console: moved to GP14 (done).** Pico-PIO-USB uses only PIO0, so the
+  console is a TX-only UART on PIO1 (`reader/debug_uart_tx.pio`), which leaves
+  hardware UART0 on GP12/GP13 for the matrix.
 
 ### 2b. Modes (reader)
 
@@ -225,7 +218,7 @@ ignores unknown message types.
 
 ## Still to verify
 
-1. There's room for a PIO UART for the debug console (firmware check).
+Nothing before building: the remaining checks happen during bring-up.
 
 ## Recovery command
 

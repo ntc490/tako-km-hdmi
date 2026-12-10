@@ -96,16 +96,17 @@ See [docs/firmware.md](../docs/firmware.md) for the reasoning.
 
 ## Bring-up: the debug console
 
-Both targets log over a spare UART. You need a 3.3 V USB-serial adapter (GND to
+Both targets log over a spare TX pin. You need a 3.3 V USB-serial adapter (GND to
 Pico GND, adapter RX to the Pico TX below); **115200 8N1**, TX only.
 
 | Target | UART | TX pin | Why there |
 |---|---|---|---|
-| reader | UART0 | **GP12** (pin 16) | GP0/GP1 are the PIO-USB port; UART1 is the bus |
+| reader | PIO1 (software UART) | **GP14** (pin 19) | PIO-USB owns PIO0 and GP0–GP3; UART1 is the bus; UART0 (GP12/GP13) is for the HDMI matrix |
 | emulator | UART1 | **GP4** (pin 6) | UART0 RX (GP1) is the bus receiver |
 
-> The SDK's default stdio UART is GP0/GP1 — the PIO-USB data lines. `CMakeLists.txt`
-> overrides the pins for exactly this reason; don't drop those defines.
+> The reader must not use the SDK's stdio UART: its default pins are GP0/GP1,
+> the PIO-USB data lines. `CMakeLists.txt` keeps it off and the console is a
+> PIO program (`reader/debug_uart_tx.pio`).
 
 ```
 screen /dev/ttyUSB0 115200      # or: picocom -b 115200 /dev/ttyUSB0

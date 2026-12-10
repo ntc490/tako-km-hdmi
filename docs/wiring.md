@@ -64,8 +64,8 @@ Two USB connectors on the Pico: the **native** one (power in / flashing) and
 
   GP8  (pin 11)  →  BUS TX  → every emulator's GP1
   GP25           →  status LED (off=no USB device / blink=mounted idle / solid=mounted+live)
-  GP12 (pin 16)  →  DEBUG console TX (UART0, 115200 8N1) → USB-serial adapter RX
-  GP13 (pin 17)  →  claimed by the debug UART (RX, unused)
+  GP14 (pin 19)  →  DEBUG console TX (PIO1 software UART, 115200 8N1) → USB-serial adapter RX
+  GP12 / GP13    →  UART0 TX/RX, reserved for the HDMI matrix (MAX3232)
 ```
 
 > **Prototype status:** only **port0** is soldered. The firmware ships with the
@@ -73,10 +73,9 @@ Two USB connectors on the Pico: the **native** one (power in / flashing) and
 > devices through a USB hub on port0, or test them one at a time. See the
 > [firmware README](../firmware/README.md) for the bring-up procedure.
 
-> The debug UART **must not** sit on the SDK's default GP0/GP1 — those are the
-> PIO-USB data lines. The build overrides the pins; see `firmware/CMakeLists.txt`.
-> Reserving GP12/GP13 for a future HDMI-matrix hotkey will need a different pair
-> (or dropping the console) — build with `-DTAKO_DEBUG=OFF` to free them.
+> The debug console is a TX-only PIO UART on PIO1 (Pico-PIO-USB uses only PIO0),
+> so GP12/GP13 stay free for the HDMI matrix. Don't enable the SDK's stdio UART
+> on the reader: its default pins are GP0/GP1, the PIO-USB data lines.
 
 Optional: 22 Ω in series on D+ and D− for signal integrity (short runs usually
 fine without). PIO-USB is full-speed and bit-banged — short, tidy D+/D− leads.

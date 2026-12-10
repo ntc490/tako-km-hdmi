@@ -136,6 +136,7 @@ Host on/asleep/off state is learned in firmware from TinyUSB bus callbacks
 | GP8 | UART1 TX → emulator bus | bus master out |
 | GP9 | — | *reserved* future return in |
 | GP12 / GP13 | UART0 TX/RX ↔ MAX3232 | matrix RS-232 |
+| GP14 | PIO1 software UART TX | debug console (115200 8N1) |
 | 3V3 (pin 36) | MAX3232 VCC | shifter logic supply |
 | GP25 | onboard LED | status |
 

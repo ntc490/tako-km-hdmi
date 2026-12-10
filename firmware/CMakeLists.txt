@@ -66,21 +66,20 @@ target_link_libraries(reader PRIVATE
 )
 
 # Native USB port stays free (host stack only) — no USB-CDC stdio, and the device
-# stack isn't even compiled in. Debug goes out UART0 on GP12/GP13 instead.
+# stack isn't even compiled in. Neither hardware UART carries stdio either: UART1
+# is the emulator bus and UART0 (GP12/GP13) is for the HDMI matrix. The debug
+# console is a TX-only PIO UART on PIO1, out GP14 (reader/debug_uart_tx.pio);
+# Pico-PIO-USB uses only PIO0.
 #
-# The SDK's default UART pins are GP0/GP1 — which ARE the PIO-USB port. Leaving
-# that default in place would hand the USB data lines to the UART peripheral and
-# nothing would ever enumerate, so the pins are overridden explicitly.
+# Don't enable stdio_uart here: the SDK's default UART pins are GP0/GP1, which
+# ARE the PIO-USB port, and nothing would enumerate.
+pico_generate_pio_header(reader ${CMAKE_CURRENT_LIST_DIR}/reader/debug_uart_tx.pio)
 pico_enable_stdio_usb(reader 0)
-pico_enable_stdio_uart(reader ${TAKO_DEBUG})
+pico_enable_stdio_uart(reader 0)
 target_compile_definitions(reader PRIVATE TAKO_SYS_KHZ=${TAKO_SYS_KHZ})
 if(TAKO_DEBUG)
     target_compile_definitions(reader PRIVATE
         TAKO_DEBUG=1
-        PICO_DEFAULT_UART=0
-        PICO_DEFAULT_UART_TX_PIN=12
-        PICO_DEFAULT_UART_RX_PIN=13
-        PICO_DEFAULT_UART_BAUD_RATE=115200
     )
     if(TAKO_USB_TRACE)
         target_compile_definitions(reader PRIVATE TAKO_USB_TRACE=1)

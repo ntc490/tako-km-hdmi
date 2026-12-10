@@ -1,0 +1,35 @@
+; debug_uart_tx.pio — TX-only 8N1 UART on one PIO state machine (reader debug console)
+;
+; Pico-PIO-USB owns PIO0 (state machines 0-2, for both TX and RX), so this runs
+; on PIO1, which is otherwise unused. It frees the hardware UART0 (GP12/GP13) for
+; the HDMI matrix. Same shape as the pico-examples uart_tx program: 8 PIO cycles
+; per bit, so the clock divider is clk_sys / (8 * baud).
+
+.program debug_uart_tx
+.side_set 1 opt
+
+    pull       side 1 [7]   ; idle high (stop bit) while waiting for a byte
+    set x, 7   side 0 [7]   ; start bit
+bitloop:
+    out pins, 1             ; 8 data bits, LSB first
+    jmp x-- bitloop   [6]
+
+% c-sdk {
+#include "hardware/clocks.h"
+
+static inline void debug_uart_tx_program_init(PIO pio, uint sm, uint offset,
+                                              uint pin_tx, uint baud) {
+    pio_sm_set_pins_with_mask(pio, sm, 1u << pin_tx, 1u << pin_tx);     // idle high
+    pio_sm_set_pindirs_with_mask(pio, sm, 1u << pin_tx, 1u << pin_tx);
+    pio_gpio_init(pio, pin_tx);
+
+    pio_sm_config c = debug_uart_tx_program_get_default_config(offset);
+    sm_config_set_out_shift(&c, true, false, 32);   // LSB first, manual pull
+    sm_config_set_out_pins(&c, pin_tx, 1);
+    sm_config_set_sideset_pins(&c, pin_tx);
+    sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_TX);  // 8-deep TX FIFO
+    sm_config_set_clkdiv(&c, (float)clock_get_hz(clk_sys) / (8.0f * baud));
+    pio_sm_init(pio, sm, offset, &c);
+    pio_sm_set_enabled(pio, sm, true);
+}
+%}
