@@ -160,31 +160,21 @@ so the monitors don't power-cycle on every switch.
   4. **Session:** remove machines that are on no display in the new mode, unless
      they have a built-in screen (the ThinkPad). For example, entering thinkpad
      mode removes the work MacBook.
-  5. **Wake:** send a wake message to every machine the mode just put on a
-     display.
-  6. **Feedback:** the reader LED shows a success pattern, or an error pattern if
+  5. **Feedback:** the reader LED shows a success pattern, or an error pattern if
      any echo was missing or wrong. Log every step.
 
 ### 2c. Bus additions
 
-Two new messages, both unicast to one emulator:
+One new message, unicast to one emulator:
 
 | Message | Meaning | Emulator does |
 |---|---|---|
-| `TAKO_MSG_WAKEUP` | "you're on a display now" | run a **wake burst** (below) |
 | `TAKO_MSG_LEAVE` | "you're off screen" | leave the session (one long LED flash) |
 
-**Wake burst.** A lid-closed MacBook that lost its display sleeps, and one
-remote wakeup often isn't enough: it can need a while of keyboard or mouse
-input. So the emulator keeps going until the Mac is really up:
-- while the host is suspended: `tud_remote_wakeup()` about once a second;
-- once it resumes: tap Shift about once a second for about 10 s, to light the
-  display after a "dark wake";
-- give up after about 60 s, with an error flash on the LED.
-
-Log whether the host enabled remote wakeup when it suspended. If it didn't,
-nothing over USB can wake it. The burst is separate from the keep-awake taps
-and doesn't add the host to the session; typing the password does that.
+**No automatic wake (decided 2026-11-28).** Waking a sleeping machine over USB
+works, but how much input it takes varies too much to automate well, and you
+already wake machines by hand with the keyboard and mouse. If that changes, a
+wake is just a few HID reports through the emulator.
 
 `TAKO_MSG_WAKE` (the Hyper+H w toggle) keeps its meaning. Old emulator firmware
 ignores unknown message types.
@@ -236,8 +226,6 @@ ignores unknown message types.
 ## Still to verify
 
 1. There's room for a PIO UART for the debug console (firmware check).
-2. The work MacBook wakes from a USB remote wakeup while lid-closed, on power,
-   with a display just connected. A managed Mac may not allow it.
 
 ## Recovery command
 
