@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (c) 2026 Nathan Crapo
 // tusb_config.h — TinyUSB config for the Tako reader (USB HOST via Pico-PIO-USB)
 //
 // The reader is host-only. The PIO-USB controller is rhport 1; the native USB

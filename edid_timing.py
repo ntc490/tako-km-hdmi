@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (c) 2026 Nathan Crapo
+
 """Time how the ThinkPad sees HDMI-matrix mode-change sequences.
 
 Run on the ThinkPad (niri), with the matrix's RS-232 on a USB-serial adapter.

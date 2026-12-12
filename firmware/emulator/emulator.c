@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (c) 2026 Nathan Crapo
 // emulator.c — Tako emulator Pico (one per computer)
 //
 // Presents a composite HID keyboard+mouse to its host over the NATIVE USB port,

@@ -1,3 +1,5 @@
+; SPDX-License-Identifier: GPL-3.0-or-later
+; Copyright (c) 2026 Nathan Crapo
 ; uart_rx.pio — 8N1 UART receiver for the reader's return lines (PIO1).
 ; 8 PIO cycles per bit. Samples mid-bit; a byte with a bad stop bit is dropped
 ; (the line is then re-synced on the next idle-to-start edge). Byte lands in the

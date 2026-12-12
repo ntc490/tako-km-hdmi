@@ -1,3 +1,5 @@
+; SPDX-License-Identifier: GPL-3.0-or-later
+; Copyright (c) 2026 Nathan Crapo
 ; debug_uart_tx.pio — TX-only 8N1 UART on one PIO state machine (reader debug console)
 ;
 ; Pico-PIO-USB owns PIO0 (state machines 0-2, for both TX and RX), so this runs

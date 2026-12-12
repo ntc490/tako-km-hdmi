@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (c) 2026 Nathan Crapo
 // reader.c — Tako reader Pico (the brain)
 //
 // Responsibilities (see docs/firmware.md):

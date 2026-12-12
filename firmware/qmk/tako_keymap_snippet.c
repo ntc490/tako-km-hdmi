@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-2.0-or-later  (matches QMK)
+// Copyright (c) 2026 Nathan Crapo
 // tako_keymap_snippet.c — QMK integration for the Tako KM switch.
 //
 // Drop these pieces into your keyboard's keymap.c (merge with anything you

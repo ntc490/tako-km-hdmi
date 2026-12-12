@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (c) 2026 Nathan Crapo
 # Tako emulator's vendor HID interface (the Sumi app link): give the logged-in
 # user access to that one hidraw node, not the emulator's keyboard or mouse.
 #

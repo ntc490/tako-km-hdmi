@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (c) 2026 Nathan Crapo
 // tusb_config.h — TinyUSB config for a Tako emulator (USB DEVICE)
 //
 // Composite HID device: keyboard (itf 0) + mouse (itf 1), on the native USB port

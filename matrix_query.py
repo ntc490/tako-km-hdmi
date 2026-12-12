@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (c) 2026 Nathan Crapo
+
 """Talk to the HDMI 2.0 Matrix Switch over RS232.
 
 Default: send "GET MP all"<CR><LF> to /dev/ttyUSB0 @ 115200 8N1 and echo the reply.

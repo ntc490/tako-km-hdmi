@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (c) 2026 Nathan Crapo
+
 cmake_minimum_required(VERSION 3.13)
 
 # Pulls in the Pico SDK. Expects PICO_SDK_PATH in the environment (or -DPICO_SDK_PATH=...).

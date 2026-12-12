@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (c) 2026 Nathan Crapo
 // rs232_test.c — bench test for the reader's HDMI-matrix serial port.
 //
 // Flash onto the READER Pico in place of reader.uf2 (reflash reader.uf2 after).

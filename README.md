@@ -41,3 +41,22 @@ cd firmware && cmake -B build -DPICO_BOARD=pico && cmake --build build -j
 
 Then hold BOOTSEL on each Pico, plug it in, and copy `reader.uf2` or
 `emulator.uf2` onto it.
+
+## License
+
+Tako is free and open: use it, build it, change it, share it. If you distribute
+something built from it, including a product, share your changes under the same
+terms.
+
+| What | License |
+|---|---|
+| Firmware, Sumi, scripts (all code) | [GPL-3.0-or-later](LICENSE) |
+| Hardware designs (schematics, PCB, enclosure, as they appear) | [CERN-OHL-S-2.0](LICENSES/CERN-OHL-S-2.0.txt) |
+| Documentation (`*.md`) | [CC BY-SA 4.0](LICENSES/CC-BY-SA-4.0.txt) |
+| `firmware/qmk/tako_keymap_snippet.c` | [GPL-2.0-or-later](LICENSES/GPL-2.0-or-later.txt), to match QMK |
+| `firmware/pico_sdk_import.cmake` | BSD-3-Clause (copied from the Pico SDK) |
+
+Each source file carries an SPDX header. Contributions are accepted under the
+same license as the files they change.
+
+For other licensing arrangements, open an issue.

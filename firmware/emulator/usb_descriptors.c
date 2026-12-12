@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (c) 2026 Nathan Crapo
 // usb_descriptors.c — Tako emulator: composite HID (keyboard + mouse + vendor)
 //
 // The third interface is a vendor-page (0xFF00) HID interface with 64-byte IN

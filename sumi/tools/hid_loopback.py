@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (c) 2026 Nathan Crapo
+
 """Test the Tako emulator's vendor HID loopback (Sumi link, stage 1).
 
 The emulator echoes every 64-byte OUT report back as an IN report. This script

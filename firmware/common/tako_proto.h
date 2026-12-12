@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (c) 2026 Nathan Crapo
 // tako_proto.h — Tako inter-Pico bus frame (shared by reader + emulators)
 //
 // Single-wire UART, reader TX -> all emulator RX. One writer (the reader), so no
