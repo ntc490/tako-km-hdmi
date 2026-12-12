@@ -20,7 +20,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 from PySide6.QtCore import QObject, Signal                      # noqa: E402
 from PySide6.QtWidgets import QApplication                      # noqa: E402
 
-from sumi import app as sumi_app, clipboard, paste, proto       # noqa: E402
+from sumi import app as sumi_app, clipboard, paste, proto, tray  # noqa: E402
 
 PASTE_CHORDS = {(proto.MOD_LCTRL, proto.KEY_V), (proto.MOD_LGUI, proto.KEY_V),
                 (proto.MOD_LCTRL | proto.MOD_LSHIFT, proto.KEY_V),
@@ -275,6 +275,35 @@ def main():
                           (1, "Desk", "Relink failed: the matrix isn't answering")], notes[-2:]
     assert proto.Desk.parse(bytes([0xFF, 4, 2, 0, 0xFF, 1, 1, 0])).mode_name == "custom"
     print("ok  desk modes: change seen by every app, busy refused, failure reported")
+
+    # 8. Keep-awake status: HOSTS parsed and shown, the checkbox sends SET_AWAKE.
+    def entry(flags, why=0, count=0, tap=0xFFFF, leave=0):
+        return struct.pack("<BBHHH", flags, why, count, tap, leave)
+    R, S = proto.HS_REPORTING, proto.HS_SUMI
+    payload = bytes([1, 4]) + b"".join([
+        entry(R | S | proto.ST_MOUNTED | proto.ST_SELECTED),                       # host 1: in use
+        entry(R | S | proto.ST_MOUNTED | proto.ST_IN_SESSION, 1, 7, 12, 200),      # host 2: kept awake
+        entry(R | proto.ST_MOUNTED | proto.ST_SUSPENDED, 4),                       # host 3: asleep
+        entry(0)])                                                                 # host 4: silent
+    for h in (0, 1):
+        reader.to(h, proto.HOSTS, payload)
+    live, hosts = proto.parse_hosts(payload)
+    assert live and len(hosts) == 4 and hosts[1].tap_age_s == 12 and hosts[0].tap_age_s is None
+    t = tray.Tray(apps[1])                                  # host 2's tray
+    rows = [a.text() for a in t.host_rows if a.isVisible()]
+    assert rows == ["ThinkPad: in use", "host 2: kept awake (joined by typing) · last tap 12 s ago",
+                    "host 3: asleep"], rows
+    assert t.host_rows[1].isChecked() and not t.host_rows[2].isEnabled()
+    assert "keeping 1 computer awake" in t.awake.text()
+    sent = []
+    apps[1].link.send = lambda r: sent.append(proto.decode(r))
+    t.host_rows[1].trigger()                                # uncheck host 2
+    assert sent[-1].type == proto.SET_AWAKE and sent[-1].payload == bytes([1, 0])
+    for h in (0, 1):                                        # Tako goes idle
+        reader.to(h, proto.HOSTS, bytes([0]) + payload[1:])
+    t.refresh()
+    assert "locks in about 4 min" in t.host_rows[1].text() and "idle" in t.awake.text()
+    print("ok  keep-awake status: rows, checkbox, idle countdown")
     print("all passed")
 
 

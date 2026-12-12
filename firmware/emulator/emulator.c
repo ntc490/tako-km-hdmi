@@ -9,6 +9,7 @@
 //   - MSG_TICK (broadcast)                 -> learn who's selected + live/idle
 //   - MSG_WAKE addressed to me             -> toggle session membership
 //   - MSG_LEAVE addressed to me            -> leave the session (off screen)
+//   - STATUS on the return line: keep-awake state, on change and every 10 s
 //   - MSG_HOST to me or broadcast          -> IN report to the Sumi app
 // and relays the Sumi app's OUT reports to the reader on the return line (GP0).
 // While live, NOT selected and in the session, taps Shift to keep this host awake.
@@ -106,14 +107,18 @@ static void led_task(uint32_t now) {
 // video), it just leaves early — it is never tapped after it has locked.
 // Membership is RAM only: a reboot starts with no session.
 static bool     in_session = false;
+static uint8_t  session_why = TAKO_WHY_NONE;   // reported in STATUS
+static uint16_t keepalive_count = 0;
+static bool     keepalive_any = false;
 static uint8_t  join_presses = 0;
 static uint32_t last_sent_ms = 0;          // last report actually sent to the host
 static uint8_t  prev_kbd[TAKO_KBD_LEN];    // last KBD frame from the reader
 
-static void session_set(bool on, const char *why) {
+static void session_set(bool on, uint8_t why_code, const char *why) {
     join_presses = 0;
     if (on == in_session) return;
     in_session = on;
+    session_why = why_code;
     LOG("[session] %s (%s)\n", on ? "joined" : "left", why);
     uint32_t now = to_ms_since_boot(get_absolute_time());
     if (on) LED_PLAY(LED_JOIN, now); else LED_PLAY(LED_LEAVE, now);
@@ -127,14 +132,14 @@ static void session_count_presses(const uint8_t *r) {
         bool was_down = false;
         for (int j = 2; j < TAKO_KBD_LEN; j++) if (prev_kbd[j] == r[i]) was_down = true;
         if (!was_down && !in_session && ++join_presses >= JOIN_PRESSES)
-            session_set(true, "typing");
+            session_set(true, TAKO_WHY_TYPING, "typing");
     }
     memcpy(prev_kbd, r, TAKO_KBD_LEN);
 }
 
 static void session_task(uint32_t now) {
     if ((uint32_t)(now - last_sent_ms) < HOST_LOCK_MS - LOCK_MARGIN_MS) return;
-    if (in_session) session_set(false, "host idle, about to lock");
+    if (in_session) session_set(false, TAKO_WHY_LOCK, "host idle, about to lock");
     join_presses = 0;                       // stale presses don't add up across days
 }
 
@@ -349,12 +354,13 @@ static void handle_frame(uint8_t addr, uint8_t type, const uint8_t *pl, uint8_t 
     }
 
     if (type == TAKO_MSG_WAKE) {
-        session_set(!in_session, "Hyper+H w");
+        if (len >= 1) session_set(pl[0] != 0, TAKO_WHY_SUMI, "Sumi");
+        else          session_set(!in_session, TAKO_WHY_HOTKEY, "Hyper+H w");
         return;
     }
 
     if (type == TAKO_MSG_LEAVE) {                  // desk mode: this host is off screen
-        session_set(false, "on no display");
+        session_set(false, TAKO_WHY_NO_DISPLAY, "on no display");
         return;
     }
 
@@ -422,7 +428,36 @@ static void keepalive_task(uint32_t now) {
     kbd_push(press);
     kbd_push(release);
     last_keepalive_ms = now;
+    keepalive_count++;
+    keepalive_any = true;
     LOG("[ka] shift tap\n");
+}
+
+// ---------------------------------------------------------------- status ----
+// Keep-awake status to the reader (and through it every Sumi), on any change
+// and every TAKO_STATUS_PERIOD_MS: the reader takes silence as "not reporting".
+static void status_task(uint32_t now) {
+    static uint32_t last_ms;
+    static uint8_t  last_flags = 0xFF, last_why = 0xFF;
+    static uint16_t last_count;
+    bool live = reader_live && (uint32_t)(now - last_tick_ms) < TICK_TIMEOUT_MS;
+    uint8_t flags = (in_session ? TAKO_ST_IN_SESSION : 0) | (tud_mounted() ? TAKO_ST_MOUNTED : 0) |
+                    (tud_suspended() ? TAKO_ST_SUSPENDED : 0) | (selected ? TAKO_ST_SELECTED : 0) |
+                    (live ? TAKO_ST_LIVE : 0);
+    if (flags == last_flags && session_why == last_why && keepalive_count == last_count &&
+        (uint32_t)(now - last_ms) < TAKO_STATUS_PERIOD_MS) return;
+    last_ms = now; last_flags = flags; last_why = session_why; last_count = keepalive_count;
+
+    uint32_t idle = now - last_sent_ms, limit = HOST_LOCK_MS - LOCK_MARGIN_MS;
+    uint32_t tap_age = (now - last_keepalive_ms) / 1000;
+    tako_status_t st = {
+        .flags = flags,
+        .why = session_why,
+        .keepalives = keepalive_count,
+        .tap_age_s = !keepalive_any ? 0xFFFF : (uint16_t)(tap_age > 0xFFFE ? 0xFFFE : tap_age),
+        .leave_in_s = (uint16_t)(in_session && idle < limit ? (limit - idle) / 1000 : 0),
+    };
+    ret_frame(TAKO_MSG_STATUS, (const uint8_t *)&st, sizeof st);
 }
 
 // ----------------------------------------------------------------- main ------
@@ -454,6 +489,7 @@ int main(void) {
         keepalive_task(now);
         log_task(now);
         session_task(now);
+        status_task(now);
         led_task(now);
     }
 }
@@ -461,10 +497,10 @@ int main(void) {
 // ---- TinyUSB device state: asleep or gone ends the session ------------------
 void tud_suspend_cb(bool remote_wakeup_en) {
     (void)remote_wakeup_en;
-    session_set(false, "host asleep");
+    session_set(false, TAKO_WHY_ASLEEP, "host asleep");
 }
 void tud_umount_cb(void) {
-    session_set(false, "host off or unplugged");
+    session_set(false, TAKO_WHY_UNPLUGGED, "host off or unplugged");
 }
 
 // ---- required TinyUSB HID device callbacks (stubs for now) ------------------

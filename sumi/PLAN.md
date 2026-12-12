@@ -149,6 +149,8 @@ The reader owns the mode logic: the burst ordering, no-op avoidance, EDID-first,
 
 ### 4.4 Keep-awake view and override
 
+*Built (protocol v4), without the overrides: see [../docs/plan-next.md](../docs/plan-next.md) §1.*
+
 One row per host:
 - name and emulator address
 - connected / asleep / not plugged in

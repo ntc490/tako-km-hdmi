@@ -303,6 +303,7 @@ static void host_send(uint8_t addr, uint8_t type, uint8_t seq, const uint8_t *pl
 }
 
 static void send_desk(uint8_t addr);           // desk-mode section, below
+static void send_hosts(uint8_t addr, uint32_t now);   // keep-awake section, below
 
 static void host_result(int host, uint8_t seq, uint8_t req, uint8_t code) {
     uint8_t p[2] = { req, code };
@@ -463,6 +464,18 @@ static void host_msg(int host, const uint8_t *m, uint8_t len, uint32_t now) {
         host_send((uint8_t)host, HM_HELLO_ACK, seq, ack, sizeof ack);
         send_slot((uint8_t)host, now);
         send_desk((uint8_t)host);
+        send_hosts((uint8_t)host, now);
+        break;
+    }
+    case HM_GET_HOSTS:
+        send_hosts((uint8_t)host, now);
+        break;
+    case HM_SET_AWAKE: {
+        if (n < 2 || p[0] >= N_HOSTS) return;
+        uint8_t on = p[1] != 0;
+        LOG("[sumi] host %d asks: keep host %d awake %s\n", host + 1, p[0] + 1, on ? "on" : "off");
+        bus_send(p[0], TAKO_MSG_WAKE, &on, 1);
+        host_result(host, seq, type, HR_OK);
         break;
     }
     case HM_GET_DESK:
@@ -557,6 +570,64 @@ static void host_msg(int host, const uint8_t *m, uint8_t len, uint32_t now) {
     }
 }
 
+// ---- keep-awake status from the emulators (TAKO_MSG_STATUS) -> HM_HOSTS ----
+#define STATUS_STALE_MS (3 * TAKO_STATUS_PERIOD_MS)   // silent this long: not reporting
+static tako_status_t host_status[N_HOSTS];
+static uint32_t      host_status_ms[N_HOSTS];
+static bool          host_status_seen[N_HOSTS];
+
+static void note_status(int host, const uint8_t *p, uint8_t n, uint32_t now) {
+    if (n < sizeof(tako_status_t)) return;
+    memcpy(&host_status[host], p, sizeof(tako_status_t));
+    host_status_ms[host] = now;
+    host_status_seen[host] = true;
+}
+
+// Builds HM_HOSTS. With ages = false the time-varying fields are zeroed: that
+// form is compared to decide whether anything changed.
+static uint8_t hosts_payload(uint8_t *p, bool ages, uint32_t now) {
+    p[0] = live_now;
+    p[1] = N_HOSTS;
+    for (int i = 0; i < N_HOSTS; i++) {
+        uint8_t *e = &p[2 + i * HM_HOST_ENTRY];
+        memset(e, 0, HM_HOST_ENTRY);
+        bool fresh = host_status_seen[i] && (uint32_t)(now - host_status_ms[i]) < STATUS_STALE_MS;
+        const tako_status_t *s = &host_status[i];
+        e[0] = (fresh ? (s->flags | HS_REPORTING) : 0) | (app_present(i, now) ? HS_SUMI : 0);
+        if (!fresh) continue;
+        e[1] = s->why;
+        e[2] = (uint8_t)s->keepalives; e[3] = (uint8_t)(s->keepalives >> 8);
+        if (!ages) continue;
+        uint32_t since = (now - host_status_ms[i]) / 1000;
+        uint32_t tap = s->tap_age_s == 0xFFFF ? 0xFFFF : s->tap_age_s + since;
+        uint32_t leave = s->leave_in_s > since ? s->leave_in_s - since : 0;
+        if (tap > 0xFFFF) tap = 0xFFFE;
+        e[4] = (uint8_t)tap;   e[5] = (uint8_t)(tap >> 8);
+        e[6] = (uint8_t)leave; e[7] = (uint8_t)(leave >> 8);
+    }
+    return (uint8_t)(2 + N_HOSTS * HM_HOST_ENTRY);
+}
+
+static void send_hosts(uint8_t addr, uint32_t now) {
+    uint8_t p[2 + N_HOSTS * HM_HOST_ENTRY];
+    host_send(addr, HM_HOSTS, 0, p, hosts_payload(p, true, now));
+}
+
+// Every 500 ms: broadcast HM_HOSTS if anything but the ages changed. That
+// covers emulator status, a host going silent, Sumi starting or stopping on a
+// computer, and live/idle.
+static void hosts_task(uint32_t now) {
+    static uint32_t last_ms;
+    static uint8_t  last[2 + N_HOSTS * HM_HOST_ENTRY];
+    if ((uint32_t)(now - last_ms) < 500) return;
+    last_ms = now;
+    uint8_t cur[sizeof last];
+    hosts_payload(cur, false, now);
+    if (memcmp(cur, last, sizeof cur) == 0) return;
+    memcpy(last, cur, sizeof cur);
+    send_hosts(TAKO_ADDR_BROADCAST, now);
+}
+
 // Frame parser per return line: START addr type len payload[len] crc8.
 typedef struct { uint8_t st, addr, type, len, idx, pl[TAKO_MAX_PAYLOAD]; } ret_parser_t;
 static ret_parser_t ret_par[N_HOSTS];
@@ -577,6 +648,7 @@ static void ret_feed(int line, uint8_t b, uint32_t now) {
         if (tako_crc8(buf, 3u + q->len) != b) break;
         // The line, not the addr byte, says who sent it: straps can be wrong.
         if (q->type == TAKO_MSG_HOST) host_msg(line, q->pl, q->len, now);
+        else if (q->type == TAKO_MSG_STATUS) note_status(line, q->pl, q->len, now);
         break;
     }
     }
@@ -1025,6 +1097,7 @@ static void app_loop(void) {
         inject_task(now);
         typeout_task(now);
         matrix_task(now);
+        hosts_task(now);
         if (desk_dirty) { desk_dirty = false; tako_desk_changed(); }
 
         // Tick: always sent, carrying live/idle. A change is announced at once,

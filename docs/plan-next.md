@@ -1,8 +1,27 @@
-# Plan: desk layout, keep-awake status, keyboard pedometer
+# Plan: what's next
 
-Status: design only, nothing built (2026-12-12). Three features, in the
-order they'll probably be built: keep-awake status in Sumi, the keyboard
-pedometer, then the programmable desk layout with auto-discovery.
+Status: **§1 keep-awake status built (2026-12-12)**, not yet run on the
+hardware: emulator `TAKO_MSG_STATUS`, reader `HM_HOSTS` / `HM_SET_AWAKE`
+(host protocol v4), Sumi tray section. Built as designed in A and B, minus the
+"left unexpectedly" notification and the overrides (C). Everything else is
+design only.
+
+## Priority (2026-12-12)
+
+| # | Feature | Section | Touches |
+|---|---|---|---|
+| — | Keep-awake status in Sumi | §1 | built, testing |
+| 1 | Lock time per computer | §5 | Sumi, reader, emulator |
+| 2 | Left-click popover in Sumi | §6 | Sumi |
+| 3 | Audio feedback | §7 | reader + a piezo |
+| 4 | Keyboard pedometer | §2 | reader, Sumi |
+| 5 | Programmable desk layout + auto-discovery | §3 | Sumi, reader |
+| 6 | Lock all | §4 | Sumi, reader, emulator |
+| — | Everything else | §8 | |
+
+Flashing is a pain, so firmware work gets batched: lock time (1) and audio
+(3) change the reader, and lock time the emulators too; doing their firmware
+together means one round of flashing. The popover (2) is Sumi only.
 
 Related: [plan-hdmi-modes.md](plan-hdmi-modes.md) (desk modes, built),
 [../sumi/PLAN.md](../sumi/PLAN.md) (§4.4 keep-awake view, §9 pedometer and
@@ -241,3 +260,146 @@ Rewiring anything means editing C and reflashing.
   "settled" check.
 - The reader's flash layout must leave room for the program and survive
   firmware updates (fixed last sector, versioned header, CRC).
+
+---
+
+## 4. Lock all
+
+One command locks every computer on the desk, for walking away.
+
+- **Trigger:** a hotkey (Hyper+H `x`, free today; `l` is taken by
+  focus-right) and a "Lock all computers" item in every Sumi tray.
+- **How each computer locks:**
+  - With Sumi: Sumi runs the OS's own lock (macOS: the lock-screen API or
+    Ctrl+Cmd+Q; Linux: `loginctl lock-session`, which Niri's locker honours).
+    The reader already knows each computer's OS from HELLO.
+  - Without Sumi: its emulator types the OS's lock chord (macOS
+    Ctrl+Cmd+Q, Windows Win+L). Needs the OS per host: from a past HELLO, or
+    the desk layout (§3). Linux without Sumi has no standard chord: skip it
+    and say so.
+- **Then:** every host leaves the keep-awake session (no taps on lock
+  screens), and Tako treats itself as idle until the next real input.
+- **Optional:** also put both monitors to sleep over CEC (the "away" mode
+  below), and the reverse on the next key press.
+- **Feedback:** LED pattern on the reader; the tray lists which computers
+  confirmed and which only got the chord.
+- Firmware: reader (hotkey, per-host dispatch), emulator (lock chord,
+  a new bus message), Sumi (lock action), host protocol bump.
+
+---
+
+## 5. Lock time per computer
+
+Today each emulator assumes its computer locks after 5 minutes without input
+(`HOST_LOCK_MS`) and leaves the keep-awake session 15 s before that, so a
+computer is never tapped after it has locked. Computers differ (a managed work
+Mac might lock at 2 min, the Mac mini at 15), so a fixed guess is either too
+short (it stops keeping awake early) or too long (taps hit a lock screen).
+
+- **Automatic where possible: Sumi reads the OS's own setting.**
+  - macOS: the screen-saver idle time plus the "require password after"
+    delay (`defaults -currentHost read com.apple.screensaver idleTime`,
+    `sysadminctl -screenLock status`); display-sleep time from `pmset -g`
+    when the lock follows display sleep. A managed profile may set these
+    instead: check the effective values.
+  - Linux: there's no one place. Niri setups use swayidle, hypridle or
+    similar; read the timeout from a configured command, or take it from
+    the Sumi config.
+- **Manual override** in `~/.config/sumi/config.toml` (`[keep_awake]
+  lock_minutes = 10`), for when detection is wrong or impossible.
+- **Flow:** Sumi sends `HM_SET_LOCK_TIME [seconds u16]` after HELLO and when
+  the value changes; the reader forwards it to that computer's emulator on
+  the bus (`TAKO_MSG_LOCK_TIME`); the emulator uses it instead of
+  `HOST_LOCK_MS` and reports it in STATUS. RAM only: Sumi resends it after
+  any reboot, so no flash writes.
+- **Computers without Sumi:** keep the 5 min default, or take a value from
+  the desk layout (§3) later.
+- **Tray:** each keep-awake line shows the lock time in use and where it came
+  from ("locks after 10 min, from macOS settings").
+- Sanity limits: 1 to 120 min; the 15 s margin stays.
+
+## 6. Left-click popover in Sumi
+
+The right-click menu is getting long (clipboard, desk mode, keep-awake rows),
+and menus can't show anything live. A left-click popover: a small window
+under the tray icon.
+
+- **Contents, top to bottom:**
+  - Desk: mode buttons in a row (current one highlighted), what's on each
+    monitor, Re-link.
+  - Computers: one row per host with the keyboard's current host
+    highlighted. Click a row to switch the keyboard and mouse there (Sumi
+    PLAN §4.3). The keep-awake state and checkbox are on the same row.
+  - Clipboard: origin, age, preview, Clear.
+  - Today: the pedometer line, once §2 exists.
+  - Footer: Tako status, settings, Quit.
+- **Updates live** while open (ages tick, a mode change shows progress).
+- **Closes** on Esc, focus loss, or a second click on the icon.
+- **The right-click menu stays,** slimmed down to quick actions.
+- **Wayland / Niri:** left-click popups from a window-less app were refused
+  in v0.1. Use an ordinary frameless window instead, with a Niri
+  `window-rule` (match Sumi's app id, `open-floating true`, a fixed size and
+  a position near the bar). The README documents the rule. On macOS, a
+  borderless window positioned under the menu-bar icon.
+- Qt Widgets, no QML: keeps the app small and the code in one style.
+
+## 7. Audio feedback
+
+A small sound for hotkeys that otherwise act silently or only light an LED
+under the desk.
+
+- **Hardware:** a passive piezo buzzer on a free reader pin (GP16–22 are
+  free; say GP16), driven by PWM. A small piezo can be driven straight from
+  the pin through a ~100 Ω resistor; a transistor if it needs more volume.
+  Goes in `docs/pinout.md` once wired.
+- **Firmware:** a non-blocking tone player: a queue of (frequency, ms)
+  notes stepped from the app loop, like the LED patterns. PWM keeps going on
+  its own, so nothing blocks typing.
+- **Sounds (short, quiet, distinct):**
+  - host switch: one blip, pitch rising with the host number
+  - "no screen there" / edge (h / l), and unknown or cancelled commands: a
+    low buzz
+  - keep-awake on / off (Hyper+H w): rising / falling two-note
+  - desk mode done / failed: three quick rising notes / two low ones
+  - Hyper+C confirmed / refused: a tick / a buzz (needs Sumi's result; the
+    reader sees it)
+- **Mute:** Hyper+H `s` toggles sound, and a Sumi setting does the same.
+  Remembered across reboots: the one setting worth a flash write (rare, on
+  an explicit toggle).
+- Volume by PWM duty cycle; a quiet default.
+
+---
+
+## 8. Everything else on the list
+
+Gathered from the other docs so nothing gets lost; the linked doc has the
+detail.
+
+**Sumi** ([../sumi/PLAN.md](../sumi/PLAN.md)):
+- KM switching buttons in the tray: one per host, plus "last" (§4.3).
+- Keep-awake overrides per host: auto / always / never (§4.4; this doc §1C).
+- Notification when this computer leaves the session unexpectedly (§1).
+- Auto clipboard sync: every copy uploads, opted-in hosts apply it (§9).
+- A host switch carries the clipboard to the destination (§9).
+- Break reminders and an end-of-day summary, from the pedometer (§9).
+- `sumi notify "build done"`, shown on whichever host is active (§9).
+- "Open this URL on …" another computer (§9).
+- Desk health and diagnostics view (§9).
+- Windows build; an Android thin client over USB OTG (§9).
+
+**Desk modes** ([plan-hdmi-modes.md](plan-hdmi-modes.md)):
+- `n` / `p` cycle only through computers on a screen in the current mode (2d).
+- "Away" mode: both monitors off over CEC (pairs with lock all).
+- Turn off the matrix's auto-CEC once (`SET AUTOCEC_FN out1 off`, `out2`).
+
+**Firmware** ([firmware.md](firmware.md), [../firmware/README.md](../firmware/README.md)):
+- Keyboard LEDs (Caps/Num) follow the active host: emulators cache their
+  host's LED state, the reader fetches it on a switch (the return lines
+  now exist).
+- NKRO and media keys (the reader forces boot protocol: 6KRO, no media).
+- A presence sensor (on the keyboard or on Tako) for exact lock-when-away.
+
+**Telemetry** ([telemetry.md](telemetry.md)):
+- Home Assistant: a bus-tap node publishing live/idle and the active host
+  (status only, never keys).
+- The "health manager" idea: desk-wide activity and break signals.

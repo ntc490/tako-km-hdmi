@@ -42,6 +42,9 @@ class Sumi(QObject):
         self._fetch_timer = QTimer(self, singleShot=True, timeout=self._fetch_timeout)
         self._upload_timer = QTimer(self, singleShot=True, timeout=self._upload_timeout)
         self.desk = None                # proto.Desk, from the reader
+        self.tako_live = False          # keep-awake status, from the reader
+        self.hosts = []                 # proto.HostStatus per host
+        self.hosts_rx = 0.0             # monotonic time it arrived
         self._desk_request = False      # this app asked for the running change
         link.message.connect(self.on_message)
         link.connected.connect(self.on_connected)
@@ -84,6 +87,23 @@ class Sumi(QObject):
         self._desk_request = True
         self.link.send(proto.encode(proto.RELINK))
 
+    # ---- keep-awake status ----------------------------------------------------
+    def host_age(self, seconds: int | None) -> int | None:
+        """A seconds-since value from HOSTS, aged to now."""
+        return None if seconds is None else seconds + int(time.monotonic() - self.hosts_rx)
+
+    def host_leave_in(self, h: proto.HostStatus) -> int:
+        return max(0, h.leave_in_s - int(time.monotonic() - self.hosts_rx))
+
+    def set_awake(self, host: int, on: bool) -> None:
+        log.info("keep %s awake: %s", self.host_name(host), "on" if on else "off")
+        self.link.send(proto.set_awake(host, on))
+
+    def _on_hosts(self, m):
+        live, hosts = proto.parse_hosts(m.payload)
+        self.tako_live, self.hosts, self.hosts_rx = live, hosts, time.monotonic()
+        self.changed.emit()
+
     def _on_desk(self, m):
         new = proto.Desk.parse(m.payload)
         old, self.desk = self.desk, new
@@ -104,6 +124,7 @@ class Sumi(QObject):
         if not up:
             self.host = None
             self.desk = None
+            self.hosts = []
             self._fetch = self._upload = None
         self.changed.emit()
 
@@ -116,6 +137,7 @@ class Sumi(QObject):
             proto.SLOT_DATA: self._on_slot_data,
             proto.RESULT: self._on_result,
             proto.DESK: self._on_desk,
+            proto.HOSTS: self._on_hosts,
         }.get(m.type)
         if handler:
             handler(m)

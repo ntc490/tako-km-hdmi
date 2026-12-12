@@ -35,6 +35,14 @@ computer's menu follows changes, whichever computer or hotkey made them. The
 reader does all the matrix work; a failed change shows a notification. Name the
 hosts in the config (below) so the menu says "work MacBook", not "host 1".
 
+**Keep-awake status:** the tray menu lists every computer on Tako and whether
+it's being kept awake while you work elsewhere: in use, kept awake (and why,
+with the last keepalive tap), asleep, off, or not kept awake (and why it left).
+Tick a computer to keep it awake, untick to stop (the same as Hyper+H w on that
+computer). When Tako goes idle the menu says so, with roughly when each
+computer will lock. The tray icon gets a green ring while Tako is keeping this
+computer awake.
+
 The design and the rest of the roadmap: [PLAN.md](PLAN.md).
 
 ## Run it

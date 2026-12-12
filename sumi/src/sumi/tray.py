@@ -3,14 +3,15 @@
 """The tray / menu-bar icon and its menu."""
 
 from PySide6.QtCore import QPointF, Qt
-from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap
+from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from . import proto
 
 
-def _icon(connected: bool, has_slot: bool) -> QIcon:
-    """An ink drop: grey when Tako isn't reachable, with a dot when the slot holds text."""
+def _icon(connected: bool, has_slot: bool, kept_awake: bool = False) -> QIcon:
+    """An ink drop: grey when Tako isn't reachable, with a dot when the slot holds
+    text, and a green ring while Tako keeps this computer awake."""
     pm = QPixmap(64, 64)
     pm.fill(Qt.transparent)
     p = QPainter(pm)
@@ -22,6 +23,10 @@ def _icon(connected: bool, has_slot: bool) -> QIcon:
     if has_slot:
         p.setBrush(QColor("#3d8bfd"))
         p.drawEllipse(38, 38, 22, 22)
+    if kept_awake:
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(QColor("#2fb344"), 5))
+        p.drawEllipse(4, 4, 18, 18)
     p.end()
     return QIcon(pm)
 
@@ -60,6 +65,16 @@ class Tray:
             self.modes.append(a)
         self.relink = QAction("Re-link the central display", triggered=sumi.relink)
         self.menu.addAction(self.relink)
+        # Keep-awake: Tako's state, then one checkable line per host.
+        self.menu.addSeparator()
+        self.awake = QAction(enabled=False)
+        self.menu.addAction(self.awake)
+        self.host_rows = []
+        for i in range(4):
+            a = QAction(checkable=True)
+            a.triggered.connect(lambda on, i=i: sumi.set_awake(i, on))
+            self.menu.addAction(a)
+            self.host_rows.append(a)
         self.menu.addSeparator()
         self.menu.addAction(self.clear)
         self.menu.addAction(quit_)
@@ -96,7 +111,10 @@ class Tray:
         self.preview.setVisible(bool(preview))
         self.clear.setEnabled(bool(slot) and s.connected)
         self._refresh_desk()
-        self.icon.setIcon(_icon(s.connected and s.host is not None, bool(slot)))
+        self._refresh_awake()
+        me = s.hosts[s.host] if s.host is not None and s.host < len(s.hosts) else None
+        kept = bool(me and me.reporting and me.in_session and not me.selected and s.tako_live)
+        self.icon.setIcon(_icon(s.connected and s.host is not None, bool(slot), kept))
         self.icon.setToolTip(f"Sumi — {status}")
 
     def _refresh_desk(self):
@@ -121,3 +139,49 @@ class Tray:
             a.setChecked(ready and d.mode == i)
             a.setEnabled(idle)
         self.relink.setEnabled(idle)
+
+    def _refresh_awake(self):
+        s = self.sumi
+        if not (s.connected and s.hosts):
+            self.awake.setText("Keep awake: no word from the reader")
+            for a in self.host_rows:
+                a.setVisible(False)
+            return
+        kept = sum(1 for h in s.hosts if h.reporting and h.in_session and not h.selected)
+        if s.tako_live:
+            self.awake.setText(f"Keep awake: Tako active, keeping {kept} computer"
+                               f"{'' if kept == 1 else 's'} awake")
+        else:
+            self.awake.setText("Keep awake: Tako idle, no keepalives (computers lock on their own)")
+        named = s.config.get("hosts", {})
+        for i, a in enumerate(self.host_rows):
+            h = s.hosts[i] if i < len(s.hosts) else None
+            show = bool(h) and (h.reporting or str(i + 1) in named)
+            a.setVisible(show)
+            if not show:
+                continue
+            a.setText(f"{s.host_name(i)}: {self._host_text(h)}")
+            a.setChecked(h.reporting and h.in_session)
+            a.setEnabled(h.reporting and h.mounted and not h.asleep)
+
+    def _host_text(self, h) -> str:
+        s = self.sumi
+        if not h.reporting:
+            return "not reporting (unplugged, or old emulator firmware)"
+        if not h.mounted:
+            return "off or unplugged"
+        if h.asleep:
+            return "asleep"
+        if h.selected:
+            return "in use" + (" · kept awake when you switch away" if h.in_session else "")
+        if h.in_session:
+            why = proto.WHY_TEXT.get(h.why, "")
+            if not s.tako_live:
+                mins = (s.host_leave_in(h) + 59) // 60
+                return f"kept awake ({why}) · Tako idle, no taps · locks in about {mins} min"
+            tap = s.host_age(h.tap_age_s)
+            when = f"{tap} s ago" if tap is not None and tap < 120 else _ago(tap) if tap is not None else ""
+            return f"kept awake ({why})" + (f" · last tap {when}" if when else "")
+        if h.why and h.why not in proto.WHY_JOIN:
+            return f"not kept awake (left: {proto.WHY_TEXT.get(h.why, '?')})"
+        return "not kept awake"

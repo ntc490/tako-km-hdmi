@@ -22,8 +22,9 @@ enum {
     TAKO_MSG_MOUSE = 0x02,   // payload = canonical mouse report (see TAKO_MOUSE_LEN)
     TAKO_MSG_TICK  = 0x10,   // payload = [active_host_index, live] — heartbeat + who's selected;
                              // live=0: user idle, stop keep-awakes (1-byte form = live)
-    TAKO_MSG_WAKE  = 0x11,   // no payload, unicast — toggle whether this host is kept
-                             // awake while not selected (emulator stores it in flash)
+    TAKO_MSG_WAKE  = 0x11,   // unicast — whether this host is kept awake while not
+                             // selected (RAM only). No payload: toggle (Hyper+H w).
+                             // [on]: set it (Sumi's checkbox).
     TAKO_MSG_LEAVE = 0x12,   // no payload, unicast — a desk mode left this host on no
                              // display: leave the keep-awake session
     TAKO_MSG_PING  = 0x20,   // unicast, payload <= TAKO_PING_MAX: link test. The emulator
@@ -32,6 +33,9 @@ enum {
                              // of the 64-byte report. Reader -> emulator: unicast, or
                              // broadcast to every app. Emulator -> reader: on the
                              // return line, addr = the emulator's own address.
+    TAKO_MSG_STATUS = 0x22,  // emulator -> reader on the RETURN line: keep-awake status,
+                             // sent on any change and every TAKO_STATUS_PERIOD_MS.
+                             // Payload: see tako_status_t below.
     TAKO_MSG_PONG  = 0x21,   // emulator -> reader on the RETURN line (same frame format,
                              // addr = the emulator's own strap address). Payload = the ping
                              // payload, then [crc_err lo, hi][frames_ok lo, hi]: the
@@ -41,6 +45,33 @@ enum {
 // Return line (emulator GP0, UART0 TX, same baud as the bus): one wire per
 // emulator to the reader, so no contention. Same frame format as the bus.
 #define TAKO_PING_MAX       12
+
+// STATUS payload (little-endian, 8 bytes).
+#define TAKO_STATUS_PERIOD_MS 10000
+enum {
+    TAKO_ST_IN_SESSION = 0x01,   // being kept awake while not selected
+    TAKO_ST_MOUNTED    = 0x02,   // the computer has enumerated us (on, plugged in)
+    TAKO_ST_SUSPENDED  = 0x04,   // the computer is asleep
+    TAKO_ST_SELECTED   = 0x08,   // latest tick says this host is selected
+    TAKO_ST_LIVE       = 0x10,   // latest tick says live, and it's recent
+};
+enum {                           // why the session last changed
+    TAKO_WHY_NONE = 0,           // nothing yet since boot
+    TAKO_WHY_TYPING,             // joined: JOIN_PRESSES real key presses
+    TAKO_WHY_HOTKEY,             // Hyper+H w toggled it
+    TAKO_WHY_SUMI,               // a Sumi checkbox set it
+    TAKO_WHY_ASLEEP,             // left: the computer went to sleep
+    TAKO_WHY_UNPLUGGED,          // left: the computer is off or unplugged
+    TAKO_WHY_LOCK,               // left: nothing sent long enough that it's about to lock
+    TAKO_WHY_NO_DISPLAY,         // left: a desk mode put it on no screen
+};
+typedef struct __attribute__((packed)) {
+    uint8_t  flags;              // TAKO_ST_*
+    uint8_t  why;                // TAKO_WHY_*
+    uint16_t keepalives;         // taps sent since boot (wrapping)
+    uint16_t tap_age_s;          // seconds since the last tap, 0xFFFF = none yet
+    uint16_t leave_in_s;         // in session: seconds until it leaves on the lock model
+} tako_status_t;
 
 // Fixed payload layouts. The reader normalises whatever the real device sends
 // into these before it hits the wire, so an emulator can replay a frame without

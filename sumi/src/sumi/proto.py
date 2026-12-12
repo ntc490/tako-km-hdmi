@@ -10,7 +10,7 @@ import struct
 import zlib
 from dataclasses import dataclass
 
-PROTO_VERSION = 3                           # 3: desk modes
+PROTO_VERSION = 4                           # 3: desk modes, 4: keep-awake status
 REPORT_LEN = 64
 HDR_LEN = 4
 MAX_PAYLOAD = REPORT_LEN - HDR_LEN          # 60
@@ -20,10 +20,10 @@ SLOT_MAX = 64 * 1024                        # compressed bytes the reader holds
 # app -> reader
 HELLO, CLIP_BEGIN, CLIP_DATA, CLIP_FETCH, CLIP_CLEAR, INJECT, ECHO = (
     0x01, 0x10, 0x11, 0x12, 0x13, 0x14, 0x7F)
-GET_DESK, APPLY_MODE, RELINK = 0x20, 0x21, 0x22
+GET_DESK, APPLY_MODE, RELINK, GET_HOSTS, SET_AWAKE = 0x20, 0x21, 0x22, 0x23, 0x24
 # reader -> app
-HELLO_ACK, CLIP_REQUEST, PASTE_REQUEST, SLOT, SLOT_DATA, RESULT, DESK = (
-    0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87)
+HELLO_ACK, CLIP_REQUEST, PASTE_REQUEST, SLOT, SLOT_DATA, RESULT, DESK, HOSTS = (
+    0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88)
 
 # RESULT codes
 OK, TOO_BIG, BAD_DATA, NO_SLOT, REFUSED, BUSY = range(6)
@@ -136,6 +136,49 @@ class Desk:
         if 0 <= self.mode < len(MODES):
             return MODES[self.mode]
         return "custom" if self.mode == MODE_CUSTOM else "unknown"
+
+
+# Keep-awake status (HOSTS): flags from the emulator (firmware/common/tako_proto.h
+# TAKO_ST_*) plus two the reader adds.
+ST_IN_SESSION, ST_MOUNTED, ST_SUSPENDED, ST_SELECTED, ST_LIVE = 0x01, 0x02, 0x04, 0x08, 0x10
+HS_REPORTING, HS_SUMI = 0x40, 0x80
+WHY_TEXT = {1: "joined by typing", 2: "Hyper+H w", 3: "set from Sumi", 4: "it went to sleep",
+            5: "it's off or unplugged", 6: "it was about to lock", 7: "it's on no display"}
+WHY_JOIN = {1, 2, 3}
+HOST_ENTRY = 8
+
+
+@dataclass
+class HostStatus:
+    flags: int
+    why: int
+    keepalives: int
+    tap_age_s: int | None   # None: no tap since the emulator started
+    leave_in_s: int
+
+    reporting = property(lambda s: bool(s.flags & HS_REPORTING))
+    sumi = property(lambda s: bool(s.flags & HS_SUMI))
+    in_session = property(lambda s: bool(s.flags & ST_IN_SESSION))
+    mounted = property(lambda s: bool(s.flags & ST_MOUNTED))
+    asleep = property(lambda s: bool(s.flags & ST_SUSPENDED))
+    selected = property(lambda s: bool(s.flags & ST_SELECTED))
+
+
+def parse_hosts(p: bytes) -> tuple[bool, list[HostStatus]]:
+    """(Tako live, one HostStatus per host) from a HOSTS payload."""
+    if len(p) < 2:
+        return False, []
+    live, n = bool(p[0]), p[1]
+    hosts = []
+    for i in range(n):
+        e = p[2 + i * HOST_ENTRY: 2 + (i + 1) * HOST_ENTRY].ljust(HOST_ENTRY, b"\0")
+        flags, why, count, tap, leave = struct.unpack("<BBHHH", e)
+        hosts.append(HostStatus(flags, why, count, None if tap == 0xFFFF else tap, leave))
+    return live, hosts
+
+
+def set_awake(host: int, on: bool) -> bytes:
+    return encode(SET_AWAKE, bytes([host, int(on)]))
 
 
 def apply_mode(mode: int) -> bytes:

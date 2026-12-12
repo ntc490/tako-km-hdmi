@@ -70,7 +70,7 @@ video matrix.
 | [hdmi-matrix.md](hdmi-matrix.md) | RS-232 reference for the HDMI matrix (commands, pinout, limits) |
 | [telemetry.md](telemetry.md) | (future) publish live/idle + active host to Home Assistant via a bus-tap node |
 | [plan-hdmi-modes.md](plan-hdmi-modes.md) | Desk modes: matrix control, Hyper+H m, focus by screen (built) |
-| [plan-next.md](plan-next.md) | Next: keep-awake status in Sumi, keyboard pedometer, programmable desk layout + auto-discovery |
+| [plan-next.md](plan-next.md) | Next: keep-awake status (built), pedometer, programmable desk layout, lock all, and the whole backlog |
 
 ## Status
 
