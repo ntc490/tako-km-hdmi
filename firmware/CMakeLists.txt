@@ -123,6 +123,14 @@ endif()
 
 pico_add_extra_outputs(emulator)         # emulator.uf2
 
+# --- rs232_test: bench test for the reader's matrix port (tools/rs232_test.c) --
+# Flash onto the reader temporarily. Native USB is a CDC console here.
+add_executable(rs232_test tools/rs232_test.c)
+target_link_libraries(rs232_test PRIVATE pico_stdlib hardware_uart)
+pico_enable_stdio_usb(rs232_test 1)
+pico_enable_stdio_uart(rs232_test 0)
+pico_add_extra_outputs(rs232_test)
+
 # --- link_test: reader <-> emulator bus + return-line test (tools/link_test.c) --
 # Flash onto the reader temporarily; emulators keep their normal firmware.
 add_executable(link_test tools/link_test.c)

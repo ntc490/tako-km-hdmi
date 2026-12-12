@@ -63,6 +63,7 @@ video matrix.
 
 | Doc | Contents |
 |---|---|
+| [pinout.md](pinout.md) | **Master pinout**: every reader, emulator and MAX3232 pin, straps, cables |
 | [hardware.md](hardware.md) | System + power architecture, emulator & reader wiring, pin tables, BOM |
 | [wiring.md](wiring.md) | Full-system schematic — reader node, emulators, the shared rail, power rules |
 | [firmware.md](firmware.md) | Heartbeat/keepalive model, bus protocol, switching behavior, firmware plan |
