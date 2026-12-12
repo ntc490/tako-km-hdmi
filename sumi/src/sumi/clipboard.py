@@ -34,7 +34,12 @@ def set_text(text: str) -> None:
     if sys.platform == "darwin":
         QGuiApplication.clipboard().setText(text)
     else:
-        subprocess.run(["wl-copy"], input=text.encode(), check=True, timeout=5)
+        # wl-copy forks a process that serves the clipboard until something
+        # else is copied. Detach it from our terminal and session, so Ctrl+C
+        # on Sumi (or closing its terminal) doesn't wipe the clipboard.
+        subprocess.run(["wl-copy"], input=text.encode(), check=True, timeout=5,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       start_new_session=True)
 
 
 def _wl_get() -> str:

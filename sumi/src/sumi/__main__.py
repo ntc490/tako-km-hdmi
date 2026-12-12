@@ -11,12 +11,15 @@ Config (optional): ~/.config/sumi/config.toml
 
 import argparse
 import logging
+import os
 import signal
+import socket
 import sys
+import threading
 import tomllib
 from pathlib import Path
 
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import QSocketNotifier
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
 from .app import Sumi
@@ -36,6 +39,35 @@ def load_config() -> dict:
         return {}
 
 
+def quit_on_signals(app) -> None:
+    """Ctrl+C / SIGTERM quit cleanly; a second one, or a hung shutdown, exits hard.
+
+    Python only runs signal handlers when the interpreter gets control, which
+    Qt's event loop may not give it. The wakeup fd makes the loop wake on any
+    signal, so the handler runs at once.
+    """
+    rsock, wsock = socket.socketpair()
+    rsock.setblocking(False)
+    wsock.setblocking(False)
+    signal.set_wakeup_fd(wsock.fileno())
+    notifier = QSocketNotifier(rsock.fileno(), QSocketNotifier.Read, app)
+    notifier.activated.connect(lambda *_: rsock.recv(64))
+    app._signal_socks = (rsock, wsock, notifier)          # keep them alive
+
+    def handler(signum, frame):
+        if getattr(app, "_quitting", False):
+            os._exit(130)
+        app._quitting = True
+        logging.info("%s: quitting", signal.Signals(signum).name)
+        app.quit()
+        watchdog = threading.Timer(3.0, lambda: os._exit(130))   # if shutdown hangs
+        watchdog.daemon = True
+        watchdog.start()
+
+    signal.signal(signal.SIGINT, handler)
+    signal.signal(signal.SIGTERM, handler)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(prog="sumi", description="Tray app for the Tako KM switch")
     ap.add_argument("-v", "--verbose", action="store_true")
@@ -46,7 +78,7 @@ def main() -> int:
     app = QApplication(sys.argv)
     app.setApplicationName("Sumi")
     app.setQuitOnLastWindowClosed(False)
-    signal.signal(signal.SIGINT, lambda *_: app.quit())   # Ctrl+C in the terminal
+    quit_on_signals(app)
 
     if not QSystemTrayIcon.isSystemTrayAvailable():
         logging.warning("no system tray found (Waybar needs a \"tray\" module); "
@@ -57,8 +89,6 @@ def main() -> int:
     tray = Tray(sumi)  # noqa: F841 (kept alive)
     link.start()
     app.aboutToQuit.connect(link.stop)
-    tick = QTimer(interval=250, timeout=lambda: None)   # lets Python see SIGINT
-    tick.start()
     return app.exec()
 
 
