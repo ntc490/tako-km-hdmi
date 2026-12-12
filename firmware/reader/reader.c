@@ -82,6 +82,8 @@ static const uint ret_pin[4] = { 9, 10, 11, 15 };
 //   prefix = Hyper+H (Ctrl+Alt+GUI+Shift, either side of each, + H)
 //   then:  1..N  -> that host        ;  -> last (previous) host
 //          n     -> next host        p  -> previous host in order
+//          h / l -> the host on the screen to the left / right (also ← / →),
+//                   in the current desk mode (matrix_screen_neighbor)
 //          w     -> toggle keep-awake for the current host (its emulator stores it)
 //          m     -> desk-mode menu, then: w work, t thinkpad, m mac-mini,
 //                   r re-link the central display (matrix.c)
@@ -680,6 +682,16 @@ static void hk_command(uint8_t key) {
     case HID_KEY_SEMICOLON: switch_to_host(last_host);                                break;
     case HID_KEY_N:         switch_to_host((cur + 1) % HK_CYCLE_HOSTS);               break;
     case HID_KEY_P:         switch_to_host((cur + HK_CYCLE_HOSTS - 1) % HK_CYCLE_HOSTS); break;
+    case HID_KEY_H:
+    case HID_KEY_ARROW_LEFT:
+    case HID_KEY_L:
+    case HID_KEY_ARROW_RIGHT: {
+        int dir = (key == HID_KEY_H || key == HID_KEY_ARROW_LEFT) ? -1 : 1;
+        int to = matrix_screen_neighbor(cur, dir);
+        if (to >= 0 && to < N_HOSTS) switch_to_host(to);
+        else LOG("[hk] no screen to the %s of host %d\n", dir < 0 ? "left" : "right", cur + 1);
+        break;
+    }
     case HID_KEY_W:
         LOG("[hk] toggle keep-awake on host %d\n", cur + 1);
         bus_send((uint8_t)cur, TAKO_MSG_WAKE, NULL, 0);

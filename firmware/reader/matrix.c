@@ -91,6 +91,27 @@ const char *matrix_mode_name(int mode) {
     return mode == MODE_CUSTOM ? "custom" : "unknown";
 }
 
+// ---- focus by screen ------------------------------------------------------------
+int matrix_screen_neighbor(int host, int dir) {
+    int screen[1 + N_OUT], n = 0;               // host index per screen, left to right
+    for (int in = 1; in <= N_IN; in++)          // built-in screens first (just the ThinkPad)
+        if (has_builtin[in - 1]) screen[n++] = in - 1;
+    int central = n;
+    for (int o = 1; o <= N_OUT; o++)            // host N is on input N; spare/unknown = -1
+        screen[n++] = (route[o] >= 1 && route[o] < SPARE_IN) ? route[o] - 1 : -1;
+
+    int from = -1;                              // the outermost screen showing host, in dir
+    for (int i = 0; i < n; i++)
+        if (screen[i] == host && (from < 0 || dir > 0)) from = i;
+    if (from < 0) {                             // off screen: the central screen is "next"
+        if (screen[central] >= 0) return screen[central];
+        from = central;
+    }
+    for (int i = from + dir; i >= 0 && i < n; i += dir)
+        if (screen[i] >= 0 && screen[i] != host) return screen[i];
+    return -1;
+}
+
 // ---- jobs: a list of steps ----------------------------------------------------
 enum { ST_QUERY_VER, ST_QUERY_MP, ST_QUERY_EDID, ST_PLAN_MODE, ST_PLAN_RELINK, ST_SET, ST_DELAY };
 typedef struct { uint8_t kind; char cmd[24]; uint32_t ms; } step_t;

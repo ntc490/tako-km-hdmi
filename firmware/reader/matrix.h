@@ -25,6 +25,13 @@ typedef struct {
 
 void matrix_status(matrix_status_t *st);
 
+// Focus by screen: the host on the next screen to the left (dir -1) or right
+// (+1) of `host`, in the desk's current layout. Screens, left to right: the
+// ThinkPad's built-in screen, out1 (central), out2 (secondary). Screens showing
+// the same host are skipped over. A host on no screen starts from the central
+// one. Returns -1 at the edge or with nothing to move to.
+int matrix_screen_neighbor(int host, int dir);
+
 // LED feedback after a mode change or relink: true while a pattern is playing.
 bool matrix_led(uint32_t now, bool *on);
 

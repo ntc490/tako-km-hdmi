@@ -70,8 +70,16 @@ tmux-style: press the prefix **Hyper+H** (Ctrl+Alt+GUI+Shift+H), then one key:
 | `;` | last host (toggle back and forth) |
 | `1`–`4` | that host |
 | `n` / `p` | next / previous host (cycles through `HK_CYCLE_HOSTS`) |
+| `h` / `l` (or `←` / `→`) | the computer on the screen to the left / right, in the current desk mode |
 | `w` | add/remove the current host from the keep-awake session (see below) |
+| `m`, then `w` / `t` / `m` / `r` | desk mode: work / thinkpad / mac-mini, or re-link the central display ([plan](../docs/plan-hdmi-modes.md)) |
 | `Esc`, anything else, or 2 s | cancel |
+
+`h` / `l` walk the screens left to right: the ThinkPad's built-in screen, the
+central display, the secondary display. Screens showing the computer you're
+already on are skipped (in thinkpad mode, `l` from the ThinkPad goes straight to
+the Mac mini). Nothing happens at either edge. From a computer on no screen
+(the MacBook in thinkpad mode), either key goes to the central display's.
 
 Works on any keyboard — no keyboard firmware changes. The command key can be
 pressed with or without the modifiers still held (home-row mods), and nothing

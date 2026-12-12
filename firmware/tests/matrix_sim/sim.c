@@ -22,8 +22,8 @@ static struct { uint32_t at; char s[64]; } pend[32]; static int npend;
 static char sent[16][32]; static int nsent;
 static int switched = -1, left[4], overlaps;
 
-int  sim_rx_ready(void) { return rxt < rxh; }
-char sim_rx_get(void) { return rxq[rxt++]; }
+int  sim_rx_ready(void) { return rxt != rxh; }
+char sim_rx_get(void) { char c = rxq[rxt]; rxt = (rxt + 1) % (int)sizeof rxq; return c; }
 static void reply(uint32_t delay, const char *s) { pend[npend].at = sim_now + delay; snprintf(pend[npend].s, 64, "%s\r\n", s); npend++; }
 
 static void command(const char *c) {
@@ -31,8 +31,8 @@ static void command(const char *c) {
     if (!strcmp(c, "GET VER")) reply(50, "MX0402_N210_B60 V1.0.2");
     else if (!strcmp(c, "GET MP all")) { for (int o = 1; o <= 2; o++) { snprintf(buf, 64, "MP in%d out%d", mroute[o], o); reply(80, buf); } }
     else if (!strcmp(c, "GET EDID all")) { for (int i = 1; i <= 4; i++) { snprintf(buf, 64, "EDID in%d %c", i, medid[i]); reply(80, buf); } }
-    else if (sscanf(c, "SET SW in%d out%d", &in, &out) == 2) { strcpy(sent[nsent++], c + 4); mroute[out] = in; if (mroute[1] == mroute[2]) overlaps++; if (!skip_echo) reply(350, c + 4); }
-    else if (sscanf(c, "SET EDID in%d %c", &in, &p) == 2) { strcpy(sent[nsent++], c + 4); medid[in] = p; if (!skip_echo) reply(350, c + 4); }
+    else if (sscanf(c, "SET SW in%d out%d", &in, &out) == 2) { if (nsent < 16) strcpy(sent[nsent++], c + 4); mroute[out] = in; if (mroute[1] == mroute[2]) overlaps++; if (!skip_echo) reply(350, c + 4); }
+    else if (sscanf(c, "SET EDID in%d %c", &in, &p) == 2) { if (nsent < 16) strcpy(sent[nsent++], c + 4); medid[in] = p; if (!skip_echo) reply(350, c + 4); }
 }
 void sim_tx(const char *s) {
     for (; *s; s++) {
@@ -48,7 +48,7 @@ void tako_desk_changed(void) { desk_events++; }
 static void run(uint32_t ms) {
     for (uint32_t end = sim_now + ms; sim_now < end; sim_now++) {
         for (int i = 0; i < npend; i++) if (pend[i].at <= sim_now) {
-            for (char *q = pend[i].s; *q; q++) rxq[rxh++] = *q;
+            for (char *q = pend[i].s; *q; q++) { rxq[rxh] = *q; rxh = (rxh + 1) % (int)sizeof rxq; }
             pend[i--] = pend[--npend];
             sim_isr();
         }
@@ -101,6 +101,28 @@ int main(void) {
     printf("%s status: busy during (%d), thinkpad + ok after (%d), %d change events\n",
            during && after && desk_events >= 2 ? "ok  " : "FAIL", during, after, desk_events);
     if (!(during && after && desk_events >= 2)) fails++;
+    // focus by screen: hosts 0 MBP, 1 mini, 2 ThinkPad; screens = ThinkPad | out1 | out2
+    static const struct { int o1, o2, host, dir, want; const char *what; } nb[] = {
+        { 1, 2, 2, +1,  0, "work: ThinkPad -> right = MacBook" },
+        { 1, 2, 0, +1,  1, "work: MacBook -> right = mini" },
+        { 1, 2, 1, +1, -1, "work: mini -> right = edge" },
+        { 1, 2, 1, -1,  0, "work: mini -> left = MacBook" },
+        { 1, 2, 0, -1,  2, "work: MacBook -> left = ThinkPad" },
+        { 1, 2, 2, -1, -1, "work: ThinkPad -> left = edge" },
+        { 3, 2, 2, +1,  1, "thinkpad: ThinkPad -> right skips central = mini" },
+        { 3, 2, 1, -1,  2, "thinkpad: mini -> left = ThinkPad" },
+        { 3, 2, 0, +1,  2, "thinkpad: MacBook off screen -> central = ThinkPad" },
+        { 2, 1, 2, +1,  1, "mac-mini: ThinkPad -> right = mini" },
+        { 2, 1, 1, +1,  0, "mac-mini: mini -> right = MacBook" },
+        { 4, 2, 2, +1,  1, "custom spare on out1: ThinkPad -> right skips blank = mini" },
+    };
+    for (unsigned i = 0; i < sizeof nb / sizeof *nb; i++) {
+        set_state(nb[i].o1, nb[i].o2, "2322"); nsent = 0; matrix_relink(); run(10000);   // learn the routing
+        set_state(nb[i].o1, nb[i].o2, "2322");
+        int got = matrix_screen_neighbor(nb[i].host, nb[i].dir);
+        printf("%s %-58s got %d\n", got == nb[i].want ? "ok  " : "FAIL", nb[i].what, got);
+        if (got != nb[i].want) fails++;
+    }
     printf(fails ? "%d FAILED\n" : "all passed\n", fails);
     return fails != 0;
 }

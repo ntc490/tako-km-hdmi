@@ -4,7 +4,8 @@ Status: **2a, 2b and 2c built (2026-12-12), not yet run against the matrix.**
 `firmware/reader/matrix.c`; Hyper+H `m`, then `w` / `t` / `m` / `r`. Checked on
 the PC against a fake matrix (`firmware/tests/matrix_sim`): every mode change,
 the relink, a missing echo, and a request while busy. 2d (focus by screen) is
-still to do.
+still to do. **2d `h` / `l` (and the arrows) built the same day;** `n` / `p`
+still cycle every host.
 
 ## Goal
 
