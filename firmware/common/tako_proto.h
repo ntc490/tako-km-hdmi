@@ -22,7 +22,17 @@ enum {
                              // live=0: user idle, stop keep-awakes (1-byte form = live)
     TAKO_MSG_WAKE  = 0x11,   // no payload, unicast — toggle whether this host is kept
                              // awake while not selected (emulator stores it in flash)
+    TAKO_MSG_PING  = 0x20,   // unicast, payload <= TAKO_PING_MAX: link test. The emulator
+                             // answers with a PONG on its return line.
+    TAKO_MSG_PONG  = 0x21,   // emulator -> reader on the RETURN line (same frame format,
+                             // addr = the emulator's own strap address). Payload = the ping
+                             // payload, then [crc_err lo, hi][frames_ok lo, hi]: the
+                             // emulator's bus RX counters (u16, wrapping).
 };
+
+// Return line (emulator GP0, UART0 TX, same baud as the bus): one wire per
+// emulator to the reader, so no contention. Same frame format as the bus.
+#define TAKO_PING_MAX       (TAKO_MAX_PAYLOAD - 4)
 
 // Fixed payload layouts. The reader normalises whatever the real device sends
 // into these before it hits the wire, so an emulator can replay a frame without

@@ -73,6 +73,8 @@ Several emulator TX pins can't share one reader RX directly: two talking at once
   - PIO0 belongs to PIO-USB. PIO1 only runs the debug-console TX, so it has three free state machines.
   - Free reader pins today: GP4–7, 10, 11, 15–22, 26–28.
   - Emulators transmit whenever they have something, so there's no polling protocol, no contention, and no diodes. The cost is four wires instead of one.
+  - **Wired and tested 2026-12-11** for emulators 0–2 with `firmware/tools/link_test.c` (PING on the bus, PONG on the return line, ~405 µs round trip).
+  - **Drain the PIO receivers from an interrupt** (or DMA). Their RX FIFO holds 8 bytes, 80 µs at 1 Mbaud. Polling from a main loop lost PONG bytes on GP10/GP11 whenever the loop stalled, while GP9 (hardware UART, 32-byte FIFO) never did.
 - **B. One shared wire, polled.** Each emulator's TX goes through a Schottky diode (cathode at the emulator) onto one line with a pull-up at the reader. The reader polls each emulator in turn, and only the polled one answers. This saves wires, but needs a polling protocol and a scope check of edge quality at 1 Mbps.
 
 Either option also covers the planned keyboard-LED return (v2 in `firmware.md`).

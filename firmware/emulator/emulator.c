@@ -26,6 +26,7 @@
 #define BUS_UART        uart0
 #define BUS_RX_PIN      1        // GP1 (UART0 RX) <- reader TX
 #define BUS_BAUD        1000000  // must match the reader
+#define RET_TX_PIN      0        // GP0 (UART0 TX) -> reader: the return line
 
 #define ADDR_PIN0       2        // GP2 strap: address bit 0 (grounded = 1)
 #define ADDR_PIN1       3        // GP3 strap: address bit 1  -> 4 addresses
@@ -267,6 +268,23 @@ static uint8_t read_addr(void) {
     return (uint8_t)((!gpio_get(ADDR_PIN0)) | ((!gpio_get(ADDR_PIN1)) << 1));
 }
 
+// ----------------------------------------------------------- return line ----
+static uint16_t bus_crc_err, bus_frames_ok;        // bus RX quality, reported in PONGs
+
+// Frames are tiny (<= 21 bytes) and the UART FIFO holds 32, so this doesn't block
+// in practice: at most one PONG is outstanding per PING.
+static void bus_pong(const uint8_t *pl, uint8_t len) {
+    if (len > TAKO_PING_MAX) len = TAKO_PING_MAX;
+    uint8_t f[4 + TAKO_MAX_PAYLOAD + 1];
+    uint8_t n = len + 4;
+    f[0] = TAKO_START; f[1] = my_addr; f[2] = TAKO_MSG_PONG; f[3] = n;
+    memcpy(&f[4], pl, len);
+    f[4 + len + 0] = (uint8_t)bus_crc_err;   f[4 + len + 1] = (uint8_t)(bus_crc_err >> 8);
+    f[4 + len + 2] = (uint8_t)bus_frames_ok; f[4 + len + 3] = (uint8_t)(bus_frames_ok >> 8);
+    f[4 + n] = tako_crc8(&f[1], 3u + n);
+    uart_write_blocking(BUS_UART, f, 5u + n);
+}
+
 // -------------------------------------------------------- frame dispatch ----
 static void handle_frame(uint8_t addr, uint8_t type, const uint8_t *pl, uint8_t len) {
     uint32_t now = to_ms_since_boot(get_absolute_time());
@@ -283,6 +301,11 @@ static void handle_frame(uint8_t addr, uint8_t type, const uint8_t *pl, uint8_t 
     }
 
     if (addr != my_addr) return;                   // KBD/MOUSE only reach the active host
+
+    if (type == TAKO_MSG_PING) {                   // link test: answer on the return line
+        bus_pong(pl, len);
+        return;
+    }
 
     if (type == TAKO_MSG_WAKE) {
         session_set(!in_session, "Hyper+H w");
@@ -332,7 +355,8 @@ static void bus_feed(uint8_t b) {
         uint8_t buf[3 + TAKO_MAX_PAYLOAD];
         buf[0] = addr; buf[1] = type; buf[2] = len;
         memcpy(&buf[3], pl, len);
-        if (tako_crc8(buf, 3u + len) == b) handle_frame(addr, type, pl, len);
+        if (tako_crc8(buf, 3u + len) == b) { bus_frames_ok++; handle_frame(addr, type, pl, len); }
+        else bus_crc_err++;
         st = S_START;
         break;
     }
@@ -364,6 +388,7 @@ int main(void) {
 
     uart_init(BUS_UART, BUS_BAUD);
     gpio_set_function(BUS_RX_PIN, GPIO_FUNC_UART);
+    gpio_set_function(RET_TX_PIN, GPIO_FUNC_UART); // idles high; only PONGs use it so far
     uart_set_format(BUS_UART, 8, 1, UART_PARITY_NONE);
     uart_set_fifo_enabled(BUS_UART, true);
 

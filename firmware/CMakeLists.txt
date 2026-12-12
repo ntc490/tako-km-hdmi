@@ -122,3 +122,13 @@ if(TAKO_DEBUG)
 endif()
 
 pico_add_extra_outputs(emulator)         # emulator.uf2
+
+# --- link_test: reader <-> emulator bus + return-line test (tools/link_test.c) --
+# Flash onto the reader temporarily; emulators keep their normal firmware.
+add_executable(link_test tools/link_test.c)
+target_include_directories(link_test PRIVATE ${CMAKE_CURRENT_LIST_DIR}/common)
+pico_generate_pio_header(link_test ${CMAKE_CURRENT_LIST_DIR}/reader/uart_rx.pio)
+target_link_libraries(link_test PRIVATE pico_stdlib hardware_uart hardware_pio)
+pico_enable_stdio_usb(link_test 1)
+pico_enable_stdio_uart(link_test 0)
+pico_add_extra_outputs(link_test)
