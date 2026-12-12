@@ -29,7 +29,7 @@ Status: **planning** (2026-12-10, revised the same day). Nothing is built. Tako'
 In scope:
 
 1. **Clipboard sharing, explicit:** Hyper+C / Hyper+V. Hyper = Ctrl+Alt+Shift+Super, snooped by the Tako reader.
-2. **Monitor mode control:** pick work / thinkpad / mac-mini, as defined in `~/claude/hdmi/docs/plan-hdmi-modes.md`. Show the current mode and matrix routing. Include the "re-link central display" recovery.
+2. **Monitor mode control:** pick work / thinkpad / mac-mini, as defined in `docs/plan-hdmi-modes.md`. Show the current mode and matrix routing. Include the "re-link central display" recovery.
 3. **KM switching:** send the keyboard and mouse to any host. This is just another way in; the Hyper+H hotkeys stay primary.
 4. **Keep-awake view and override:**
    - Show which hosts are being kept awake and why.
@@ -174,12 +174,12 @@ Notes:
 
 ---
 
-## 5. Tako firmware work (tracked here, done in `~/claude/hdmi`)
+## 5. Tako firmware work (tracked here, done in `firmware/`)
 
 In order of need:
 
 1. **Emulator: vendor HID interface with loopback.** Echo OUT reports back as IN reports. This needs no return line and lets the app's HID transport be tested against real hardware right away. An emulator is already plugged into this X1.
-   - **Built (2026-12-10), not yet tested on hardware.** Interface 2, usage page 0xFF00, 64-byte interrupt IN and OUT at 1 ms; the emulator queues up to 8 reports. Test with `tools/hid_loopback.py` (round-trip latency and throughput).
+   - **Done, tested on Linux 2026-12-11.** Interface 2, usage page 0xFF00, 64-byte interrupt IN and OUT at 1 ms; the emulator queues up to 8 reports. `tools/hid_loopback.py` on the X1: 500/500 echoes, ~2 ms round trip, 992 reports/s = 62 KB/s each way (the 64 KB/s ceiling for one 64-byte report per ms). Opened without sudo through the udev rule. **macOS: passed on the work MacBook 2026-12-11** (hidapi native backend).
 2. **Return line hardware:** emulator GP0 → reader, a dedicated wire per emulator (GP9 + PIO1 receivers) or one shared polled wire (§3.2).
 3. **Bus protocol v2:**
    - Polling and the upstream frame.
@@ -202,7 +202,7 @@ In order of need:
 
 ## 6. Protocol (draft)
 
-The firmware owns the spec. Proposed home: `~/claude/hdmi/firmware/common/tako_host_proto.h`, mirrored by `sumi/src/sumi/proto.py`, with a protocol version in `HELLO` so mismatches fail loudly.
+The firmware owns the spec. Proposed home: `firmware/common/tako_host_proto.h`, mirrored by `sumi/src/sumi/proto.py`, with a protocol version in `HELLO` so mismatches fail loudly.
 
 **HID report (64 bytes):** `[type][seq][flags][len][payload ≤ 60]`
 - `seq` matches replies to requests.
@@ -286,7 +286,7 @@ sumi/
 1. PySide6 tray in Waybar (after adding `tray`) and in the macOS menu bar, with a floating popover under the Niri rule.
 2. NSPasteboard read and write from a menu-bar-only app on both Macs. Watch for any new macOS clipboard-access prompt on programmatic reads.
 3. `wl-copy` / `wl-paste` from the app (already confirmed working from the shell).
-4. hidapi can open a vendor-page HID interface on the work MBP without prompts or MDM trouble. Use the loopback firmware for this once §5 step 1 exists.
+4. hidapi can open a vendor-page HID interface on the work MBP without prompts or MDM trouble. Use the loopback firmware for this once §5 step 1 exists. **Passed 2026-12-11:** `tools/hid_loopback.py` ran clean on the work MBP.
 
 **Phase 1: skeleton plus simulator.** Protocol module, `sumi-sim`, `SimLink`, tray and popover, desk status model. Mode, host and override buttons work against the sim.
 
@@ -334,4 +334,3 @@ sumi/
 
 1. **Return line:** dedicated wire per emulator (recommended) or one shared polled wire? See §3.2.
 
-Note: `~/claude/desk/desk-setup-planning.md` (the physical desk plan) still describes the older IR + ESPHome + Home Assistant switching design. Tako replaces it, and that doc could use a pass to match.

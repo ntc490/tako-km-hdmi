@@ -72,5 +72,6 @@ video matrix.
 
 ## Status
 
-**Design complete, not yet built.** Architecture and behavioral spec are frozen;
-firmware not started.
+**Working prototype.** Reader, three emulators, switching and keep-awake sessions
+run on the bench. The HDMI matrix port and the return lines are wired and tested
+with bench firmware (`firmware/tools/`), not yet used by the production firmware.

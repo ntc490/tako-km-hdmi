@@ -10,11 +10,18 @@ firmware/
 │   └── tako_proto.h         # inter-Pico bus frame + canonical HID payloads
 ├── reader/
 │   ├── reader.c             # reader main loop (USB host, hotkey, bus, keep-awake)
+│   ├── debug_uart_tx.pio    # debug console TX on GP14 (PIO1)
+│   ├── uart_rx.pio          # return-line receivers (PIO1)
 │   └── tusb_config.h        # TinyUSB host config (PIO-USB on rhport 1)
-└── emulator/
-    ├── emulator.c           # emulator main loop (bus RX, HID replay, keepalive)
-    ├── usb_descriptors.c    # composite HID keyboard + mouse
-    └── tusb_config.h        # TinyUSB device config (native USB on rhport 0)
+├── emulator/
+│   ├── emulator.c           # emulator main loop (bus RX, HID replay, keepalive, loopback)
+│   ├── usb_descriptors.c    # composite HID keyboard + mouse + vendor (Sumi link)
+│   └── tusb_config.h        # TinyUSB device config (native USB on rhport 0)
+├── tools/                   # bench-test firmware, flashed onto the reader temporarily
+│   ├── rs232_test.c         # HDMI matrix port (GP12/GP13 via MAX3232)
+│   └── link_test.c          # bus + return lines (PING/PONG)
+└── qmk/
+    └── tako_keymap_snippet.c
 ```
 
 ## Prerequisites
