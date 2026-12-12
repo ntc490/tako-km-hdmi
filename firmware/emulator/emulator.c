@@ -8,6 +8,8 @@
 //   - MSG_KBD / MSG_MOUSE addressed to me  -> replay to the host (I'm the active one)
 //   - MSG_TICK (broadcast)                 -> learn who's selected + live/idle
 //   - MSG_WAKE addressed to me             -> toggle session membership
+//   - MSG_HOST to me or broadcast          -> IN report to the Sumi app
+// and relays the Sumi app's OUT reports to the reader on the return line (GP0).
 // While live, NOT selected and in the session, taps Shift to keep this host awake.
 // See "session" below for how a host joins and leaves.
 //
@@ -23,6 +25,7 @@
 #include "hardware/gpio.h"
 #include "tusb.h"
 #include "tako_proto.h"
+#include "tako_host_proto.h"
 
 // ---------------------------------------------------------------- config ----
 #define BUS_UART        uart0
@@ -53,8 +56,7 @@
 
 // TAKO_DEBUG is defined by CMake. The native USB port is the HID device to the
 // host, so the console is UART1 on GP4 (TX) / GP5 (RX, claimed but unused) at
-// 115200 8N1. GP0 stays reserved for the future LED-status return, and the bus
-// owns UART0 RX on GP1.
+// 115200 8N1. The bus owns UART0: RX on GP1, and TX on GP0 is the return line.
 #if TAKO_DEBUG
 #define LOG(...)   printf(__VA_ARGS__)
 #else
@@ -212,23 +214,58 @@ static void hid_flush(void) {
     }
 }
 
-// ------------------------------------------------------- vendor loopback ----
-// Sumi link, stage 1: every OUT report the app sends is echoed back as an IN
-// report, unchanged. Lets the app's HID transport be tested on real hardware
-// before the return line to the reader exists. Reports arrive in
-// tud_hid_set_report_cb and are queued; a full queue drops (and counts) them.
-#define VQ_LEN 8                                       // power of two
-static uint8_t  vq[VQ_LEN][VENDOR_REPORT];
-static uint8_t  vq_head, vq_tail;
-static uint32_t vq_rx, vq_tx, vq_dropped;
+// ----------------------------------------------------------- return line ----
+// Emulator -> reader, GP0 (UART0 TX). Writes go through a ring drained by
+// ret_task(): a blocking write of a 69-byte frame would stall the main loop for
+// ~0.4 ms, long enough for the bus RX FIFO (32 bytes, ~0.3 ms) to overflow.
+#define RET_RING 1024                                  // power of two
+static uint8_t  ret_ring[RET_RING];
+static uint16_t ret_head, ret_tail;
+static uint32_t ret_dropped;                           // frames that didn't fit
 
-static void vendor_rx(const uint8_t *buf, uint16_t len) {
-    vq_rx++;
-    if ((uint8_t)(vq_head - vq_tail) == VQ_LEN) { vq_dropped++; return; }
+static void ret_frame(uint8_t type, const uint8_t *pl, uint8_t len) {
+    if (len > TAKO_MAX_PAYLOAD) len = TAKO_MAX_PAYLOAD;
+    uint8_t f[4 + TAKO_MAX_PAYLOAD + 1];
+    f[0] = TAKO_START; f[1] = my_addr; f[2] = type; f[3] = len;
+    memcpy(&f[4], pl, len);
+    f[4 + len] = tako_crc8(&f[1], 3u + len);
+    uint16_t n = 5u + len;
+    if ((uint16_t)(RET_RING - (uint16_t)(ret_head - ret_tail)) < n) { ret_dropped++; return; }
+    for (uint16_t i = 0; i < n; i++) ret_ring[(uint16_t)(ret_head + i) & (RET_RING - 1)] = f[i];
+    ret_head += n;
+}
+
+static void ret_task(void) {
+    while (ret_tail != ret_head && uart_is_writable(BUS_UART))
+        uart_putc_raw(BUS_UART, (char)ret_ring[ret_tail++ & (RET_RING - 1)]);
+}
+
+// ------------------------------------------------------------- Sumi link ----
+// Vendor HID interface (64-byte reports, tako_host_proto.h). OUT reports from
+// the app go to the reader as MSG_HOST frames on the return line; MSG_HOST
+// frames from the reader become IN reports. HM_ECHO is answered here, for
+// tools/hid_loopback.py. A full queue drops (and counts) reports: the app
+// retries what matters (uploads are CRC-checked end to end).
+#define VQ_LEN 16                                      // power of two
+static uint8_t  vq[VQ_LEN][VENDOR_REPORT];             // IN reports waiting for the host
+static uint8_t  vq_head, vq_tail;
+static uint32_t v_out, v_in, v_dropped;                // stats for log_task
+
+static void vendor_in_push(const uint8_t *buf, uint16_t len) {
+    if ((uint8_t)(vq_head - vq_tail) == VQ_LEN) { v_dropped++; return; }
     uint8_t *slot = vq[vq_head & (VQ_LEN - 1)];
     memset(slot, 0, VENDOR_REPORT);
     memcpy(slot, buf, len > VENDOR_REPORT ? VENDOR_REPORT : len);
     vq_head++;
+}
+
+static void vendor_out(const uint8_t *buf, uint16_t len) {     // from the app
+    if (len < HM_HDR_LEN) return;
+    v_out++;
+    if (buf[0] == HM_ECHO) { vendor_in_push(buf, len); return; }
+    uint8_t n = buf[3];
+    if (n > HM_MAX_PAYLOAD || HM_HDR_LEN + n > len) return;    // malformed
+    ret_frame(TAKO_MSG_HOST, buf, (uint8_t)(HM_HDR_LEN + n));
 }
 
 static void vendor_flush(void) {
@@ -236,7 +273,7 @@ static void vendor_flush(void) {
     if (!tud_hid_n_ready(ITF_VENDOR)) return;
     if (tud_hid_n_report(ITF_VENDOR, 0, vq[vq_tail & (VQ_LEN - 1)], VENDOR_REPORT)) {
         vq_tail++;
-        vq_tx++;
+        v_in++;
     }
 }
 
@@ -251,11 +288,12 @@ static void log_task(uint32_t now) {
         LOG("[mse] %lu frames/s -> %lu reports/s\n",
             (unsigned long)mouse_frames, (unsigned long)mouse_sent);
     mouse_frames = mouse_sent = 0;
-    static uint32_t vq_rx_logged;
-    if (vq_rx != vq_rx_logged) {
-        LOG("[vendor] loopback: %lu in, %lu out, %lu dropped\n",
-            (unsigned long)vq_rx, (unsigned long)vq_tx, (unsigned long)vq_dropped);
-        vq_rx_logged = vq_rx;
+    static uint32_t v_logged;
+    if (v_out + v_in != v_logged) {
+        LOG("[sumi] %lu from app, %lu to app, %lu dropped, %lu return-line drops\n",
+            (unsigned long)v_out, (unsigned long)v_in, (unsigned long)v_dropped,
+            (unsigned long)ret_dropped);
+        v_logged = v_out + v_in;
     }
 #else
     (void)now;
@@ -270,21 +308,16 @@ static uint8_t read_addr(void) {
     return (uint8_t)((!gpio_get(ADDR_PIN0)) | ((!gpio_get(ADDR_PIN1)) << 1));
 }
 
-// ----------------------------------------------------------- return line ----
+// ------------------------------------------------------------- link test ----
 static uint16_t bus_crc_err, bus_frames_ok;        // bus RX quality, reported in PONGs
 
-// Frames are tiny (<= 21 bytes) and the UART FIFO holds 32, so this doesn't block
-// in practice: at most one PONG is outstanding per PING.
 static void bus_pong(const uint8_t *pl, uint8_t len) {
     if (len > TAKO_PING_MAX) len = TAKO_PING_MAX;
-    uint8_t f[4 + TAKO_MAX_PAYLOAD + 1];
-    uint8_t n = len + 4;
-    f[0] = TAKO_START; f[1] = my_addr; f[2] = TAKO_MSG_PONG; f[3] = n;
-    memcpy(&f[4], pl, len);
-    f[4 + len + 0] = (uint8_t)bus_crc_err;   f[4 + len + 1] = (uint8_t)(bus_crc_err >> 8);
-    f[4 + len + 2] = (uint8_t)bus_frames_ok; f[4 + len + 3] = (uint8_t)(bus_frames_ok >> 8);
-    f[4 + n] = tako_crc8(&f[1], 3u + n);
-    uart_write_blocking(BUS_UART, f, 5u + n);
+    uint8_t p[TAKO_PING_MAX + 4];
+    memcpy(p, pl, len);
+    p[len + 0] = (uint8_t)bus_crc_err;   p[len + 1] = (uint8_t)(bus_crc_err >> 8);
+    p[len + 2] = (uint8_t)bus_frames_ok; p[len + 3] = (uint8_t)(bus_frames_ok >> 8);
+    ret_frame(TAKO_MSG_PONG, p, (uint8_t)(len + 4));
 }
 
 // -------------------------------------------------------- frame dispatch ----
@@ -299,6 +332,11 @@ static void handle_frame(uint8_t addr, uint8_t type, const uint8_t *pl, uint8_t 
             LOG("[tick] active=%u selected=%d live=%d\n", len ? pl[0] : 0xFF, sel, live);
         selected = sel;
         reader_live = live;
+        return;
+    }
+
+    if (type == TAKO_MSG_HOST) {                   // for the Sumi app on this host
+        if (addr == my_addr || addr == TAKO_ADDR_BROADCAST) vendor_in_push(pl, len);
         return;
     }
 
@@ -390,7 +428,7 @@ int main(void) {
 
     uart_init(BUS_UART, BUS_BAUD);
     gpio_set_function(BUS_RX_PIN, GPIO_FUNC_UART);
-    gpio_set_function(RET_TX_PIN, GPIO_FUNC_UART); // idles high; only PONGs use it so far
+    gpio_set_function(RET_TX_PIN, GPIO_FUNC_UART); // return line to the reader, idles high
     uart_set_format(BUS_UART, 8, 1, UART_PARITY_NONE);
     uart_set_fifo_enabled(BUS_UART, true);
 
@@ -405,6 +443,7 @@ int main(void) {
         while (uart_is_readable(BUS_UART)) bus_feed(uart_getc(BUS_UART));
         hid_flush();
         vendor_flush();
+        ret_task();
         uint32_t now = to_ms_since_boot(get_absolute_time());
         keepalive_task(now);
         log_task(now);
@@ -437,5 +476,5 @@ void tud_hid_set_report_cb(uint8_t instance, uint8_t report_id,
                            uint8_t const *buffer, uint16_t bufsize) {
     (void)report_id;
     if (instance == ITF_VENDOR && report_type == HID_REPORT_TYPE_OUTPUT)
-        vendor_rx(buffer, bufsize);
+        vendor_out(buffer, bufsize);
 }

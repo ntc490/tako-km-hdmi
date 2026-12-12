@@ -77,6 +77,7 @@ target_link_libraries(reader PRIVATE
 # Don't enable stdio_uart here: the SDK's default UART pins are GP0/GP1, which
 # ARE the PIO-USB port, and nothing would enumerate.
 pico_generate_pio_header(reader ${CMAKE_CURRENT_LIST_DIR}/reader/debug_uart_tx.pio)
+pico_generate_pio_header(reader ${CMAKE_CURRENT_LIST_DIR}/reader/uart_rx.pio)
 pico_enable_stdio_usb(reader 0)
 pico_enable_stdio_uart(reader 0)
 target_compile_definitions(reader PRIVATE TAKO_SYS_KHZ=${TAKO_SYS_KHZ})

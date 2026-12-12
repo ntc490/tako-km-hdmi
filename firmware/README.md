@@ -7,14 +7,15 @@ firmware/
 ├── CMakeLists.txt           # builds both targets
 ├── pico_sdk_import.cmake    # standard SDK locator
 ├── common/
-│   └── tako_proto.h         # inter-Pico bus frame + canonical HID payloads
+│   ├── tako_proto.h         # inter-Pico bus frame + canonical HID payloads
+│   └── tako_host_proto.h    # Sumi app <-> reader messages (mirrored by sumi/src/sumi/proto.py)
 ├── reader/
 │   ├── reader.c             # reader main loop (USB host, hotkey, bus, keep-awake)
 │   ├── debug_uart_tx.pio    # debug console TX on GP14 (PIO1)
 │   ├── uart_rx.pio          # return-line receivers (PIO1)
 │   └── tusb_config.h        # TinyUSB host config (PIO-USB on rhport 1)
 ├── emulator/
-│   ├── emulator.c           # emulator main loop (bus RX, HID replay, keepalive, loopback)
+│   ├── emulator.c           # emulator main loop (bus RX, HID replay, keepalive, Sumi relay)
 │   ├── usb_descriptors.c    # composite HID keyboard + mouse + vendor (Sumi link)
 │   └── tusb_config.h        # TinyUSB device config (native USB on rhport 0)
 ├── tools/                   # bench-test firmware, flashed onto the reader temporarily

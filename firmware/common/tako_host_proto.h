@@ -1,0 +1,90 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (c) 2026 Nathan Crapo
+// tako_host_proto.h — messages between the Sumi app and the Tako reader.
+//
+// Mirrored by sumi/src/sumi/proto.py: change both together and bump
+// TAKO_HOST_PROTO_VERSION when the wire format changes.
+//
+// Path: Sumi <-> emulator vendor HID interface (64-byte reports) <-> reader.
+//   app -> reader: OUT report -> emulator -> return line -> reader
+//   reader -> app: bus TAKO_MSG_HOST frame -> emulator -> IN report -> app
+// The emulator relays without looking inside, except for HM_ECHO (answered
+// locally, for tools/hid_loopback.py). The reader knows which host a message
+// came from by the return line it arrived on.
+//
+// Report layout: [type][seq][flags][len][payload: len <= 60]
+//   seq   : chosen by the sender of a request, echoed in the reply
+//   flags : reserved, 0
+// On the bus/return line only the first 4 + len bytes travel; the emulator pads
+// IN reports back to 64 with zeros. Multi-byte fields are little-endian.
+#pragma once
+#include <stdint.h>
+
+#define TAKO_HOST_PROTO_VERSION  1
+#define HM_REPORT_LEN            64
+#define HM_HDR_LEN               4
+#define HM_MAX_PAYLOAD           (HM_REPORT_LEN - HM_HDR_LEN)   // 60
+
+// ---- app -> reader ----------------------------------------------------------
+enum {
+    HM_HELLO       = 0x01,  // [proto][os 'L'/'M'/'W']; heartbeat every 2 s.
+                            //   Reply: HELLO_ACK, then SLOT.
+    HM_CLIP_BEGIN  = 0x10,  // [id u32][size u32][crc32 u32][format u8][text_len u32]
+                            //   Starts an upload into the desk slot (replacing it).
+    HM_CLIP_DATA   = 0x11,  // [offset u32][bytes...] upload chunk; offsets in order.
+                            //   After the last byte: RESULT, and SLOT to every app.
+    HM_CLIP_FETCH  = 0x12,  // [id u32] download the slot -> HM_SLOT_DATA chunks
+    HM_CLIP_CLEAR  = 0x13,  // -> SLOT (empty) to every app
+    HM_INJECT      = 0x14,  // [mods][key] type the paste chord. Accepted only from
+                            //   the host the reader just sent PASTE_REQUEST to,
+                            //   within a few seconds, and only paste chords:
+                            //   Cmd/Ctrl/Ctrl+Shift+V, Ctrl+Y (Emacs), Shift+Insert.
+    HM_ECHO        = 0x7F,  // answered by the emulator itself, unchanged
+};
+
+// ---- reader -> app ----------------------------------------------------------
+enum {
+    HM_HELLO_ACK     = 0x81,  // [proto][host index][n hosts]
+    HM_CLIP_REQUEST  = 0x82,  // Hyper+C pressed on this host: read and upload
+    HM_PASTE_REQUEST = 0x83,  // [id u32] Hyper+V on this host: fetch, set, INJECT
+    HM_SLOT          = 0x84,  // [id u32][size u32][crc32 u32][format u8][text_len u32]
+                              // [origin u8][age_s u32]  size 0 = empty
+    HM_SLOT_DATA     = 0x85,  // [offset u32][bytes...] download chunk
+    HM_RESULT        = 0x86,  // [request type][code] reply to the request with that seq
+};
+
+// HM_RESULT codes
+enum {
+    HR_OK        = 0,
+    HR_TOO_BIG   = 1,   // upload larger than TAKO_SLOT_MAX
+    HR_BAD_DATA  = 2,   // offset gap, or CRC mismatch at the end
+    HR_NO_SLOT   = 3,   // fetch: the slot is empty or holds a different id
+    HR_REFUSED   = 4,   // INJECT without a pending paste, or not a paste chord
+};
+
+// Slot formats
+enum {
+    HF_TEXT_ZLIB = 1,   // UTF-8 text, zlib-compressed by the app
+};
+
+#define TAKO_SLOT_MAX        (64u * 1024u)   // compressed bytes
+#define HM_CHUNK             (HM_MAX_PAYLOAD - 4)   // data bytes per CLIP/SLOT_DATA = 56
+#define HM_APP_TIMEOUT_MS    6000            // no HELLO this long -> app not running
+
+static inline uint32_t hm_get32(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+static inline void hm_put32(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24);
+}
+
+// zlib's CRC-32 (poly 0xEDB88320), so Python's zlib.crc32 matches. Bitwise is
+// fine: 64 KB is a few ms at 240 MHz, once per upload.
+static inline uint32_t hm_crc32(uint32_t crc, const uint8_t *d, uint32_t n) {
+    crc = ~crc;
+    while (n--) {
+        crc ^= *d++;
+        for (int i = 0; i < 8; i++) crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
+    }
+    return ~crc;
+}

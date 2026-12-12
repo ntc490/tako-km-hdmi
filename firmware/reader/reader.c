@@ -7,6 +7,8 @@
 //   - detect the switch hotkey and change the active host
 //   - forward HID reports to the ACTIVE emulator over the 1-wire UART bus
 //   - broadcast a periodic tick: who's selected + whether input is recent (keep-awake)
+//   - Sumi link: receive app messages on the return lines (one per emulator),
+//     hold the desk clipboard slot, and catch Hyper+C / Hyper+V
 //
 // HDMI matrix (video) switching is deliberately NOT here — it's slow and driven
 // by its own separate hotkey, decoupled from KM switching. (Future work.)
@@ -31,11 +33,15 @@
 #include "hardware/vreg.h"
 #include "hardware/uart.h"
 #include "hardware/gpio.h"
+#include "hardware/irq.h"
+#include "hardware/pio.h"
 
 #include "pio_usb.h"
 #include "tusb.h"
 
 #include "tako_proto.h"
+#include "tako_host_proto.h"
+#include "uart_rx.pio.h"
 
 // ---------------------------------------------------------------- config ----
 #define N_HOSTS            4          // computers (3 in use + 1 spare)
@@ -53,6 +59,11 @@
 #define BUS_UART           uart1      // reader -> all emulators
 #define BUS_TX_PIN         8          // GP8
 #define BUS_BAUD           1000000    // 1 Mbps; HID reports are tiny
+
+// Return lines, emulator -> reader, one per emulator (same baud as the bus).
+// Address 0 uses UART1's RX; the rest are PIO1 receivers (PIO0 is PIO-USB's).
+#define RET0_PIN           9          // GP9 = UART1 RX
+static const uint ret_pin[4] = { 9, 10, 11, 15 };
 
 #define LED_PIN            25         // off=no USB device / blink=mounted idle / solid=mounted+live
 // (UART0 / GP12-GP13 = debug console when TAKO_DEBUG — see CMakeLists.txt.)
@@ -100,7 +111,6 @@
 
 #if TAKO_DEBUG
 #define LOG(...)   printf(__VA_ARGS__)
-#include "hardware/pio.h"
 #include "pico/stdio/driver.h"
 #include "debug_uart_tx.pio.h"
 
@@ -165,7 +175,7 @@ typedef struct {
     uint8_t itf_proto;               // HID_ITF_PROTOCOL_* as reported by the device
     uint8_t has_report_id;
     uint8_t len;
-    uint8_t data[TAKO_MAX_PAYLOAD];  // EV_REPORT: raw report. EV_MOUNT: vid/pid.
+    uint8_t data[16];                // EV_REPORT: raw report. EV_MOUNT: vid/pid.
 } evt_t;
 
 static queue_t   evt_q;              // core1 (USB) -> core0 (app)
@@ -213,6 +223,292 @@ static void switch_to_host(int k) {
     // KM only. HDMI matrix routing is a separate, user-driven hotkey (future).
 }
 
+// ------------------------------------------------------------- return lines --
+// Bytes from the emulators arrive in interrupt handlers and are parsed in the
+// app loop. The PIO RX FIFOs hold only 8 bytes (80 us), and the app loop blocks
+// in bus_send() for up to ~0.7 ms per frame, so nothing here may be polled.
+#define RX_RING 512                                    // power of two
+static volatile uint8_t  rx_ring[N_HOSTS][RX_RING];
+static volatile uint16_t rx_head[N_HOSTS];
+static uint16_t          rx_tail[N_HOSTS];
+static volatile uint32_t rx_overflow[N_HOSTS];
+static PIO  ret_pio = pio1;
+static int  ret_sm[N_HOSTS] = { -1, -1, -1, -1 };      // [0] unused: UART1
+
+static inline void rx_put(int line, uint8_t c) {
+    uint16_t h = rx_head[line];
+    if ((uint16_t)(h - rx_tail[line]) >= RX_RING) { rx_overflow[line]++; return; }
+    rx_ring[line][h & (RX_RING - 1)] = c;
+    rx_head[line] = h + 1;
+}
+
+static void uart1_rx_isr(void) {
+    while (uart_is_readable(BUS_UART)) rx_put(0, (uint8_t)uart_getc(BUS_UART));
+}
+
+static void pio_rx_isr(void) {
+    for (int i = 1; i < N_HOSTS; i++) {
+        uint8_t c;
+        if (ret_sm[i] < 0) continue;
+        while (uart_rx_program_getc(ret_pio, (uint)ret_sm[i], &c)) rx_put(i, c);
+    }
+}
+
+// After set_sys_clock_khz() and debug_console_init() (which shares PIO1).
+static void return_lines_init(void) {
+    gpio_set_function(RET0_PIN, GPIO_FUNC_UART);
+    gpio_pull_up(RET0_PIN);
+    irq_set_exclusive_handler(UART1_IRQ, uart1_rx_isr);
+    irq_set_priority(UART1_IRQ, PICO_HIGHEST_IRQ_PRIORITY);
+    irq_set_enabled(UART1_IRQ, true);
+    uart_set_irq_enables(BUS_UART, true, false);
+
+    if (!pio_can_add_program(ret_pio, &uart_rx_program)) { LOG("[ret] no PIO1 space\n"); return; }
+    uint offset = pio_add_program(ret_pio, &uart_rx_program);
+    uint32_t mask = 0;
+    for (int i = 1; i < N_HOSTS; i++) {
+        ret_sm[i] = pio_claim_unused_sm(ret_pio, false);
+        if (ret_sm[i] < 0) { LOG("[ret] no PIO1 SM for host %d\n", i + 1); continue; }
+        uart_rx_program_init(ret_pio, (uint)ret_sm[i], offset, ret_pin[i], BUS_BAUD);
+        mask |= 1u << (pis_sm0_rx_fifo_not_empty + ret_sm[i]);
+    }
+    irq_set_exclusive_handler(PIO1_IRQ_1, pio_rx_isr);
+    irq_set_priority(PIO1_IRQ_1, PICO_HIGHEST_IRQ_PRIORITY);
+    pio_set_irq1_source_mask_enabled(ret_pio, mask, true);
+    irq_set_enabled(PIO1_IRQ_1, true);
+}
+
+// ------------------------------------------------------------- Sumi link ----
+// Messages to and from the Sumi app on each host (tako_host_proto.h). The reader
+// holds one desk clipboard slot in RAM: Hyper+C asks the active host's app to
+// upload its clipboard, Hyper+V asks it to download the slot, set its clipboard
+// and request the paste chord, which the reader then types.
+static uint32_t app_seen_ms[N_HOSTS];          // last HELLO from each host's app
+
+static bool app_present(int host, uint32_t now) {
+    return app_seen_ms[host] && (uint32_t)(now - app_seen_ms[host]) < HM_APP_TIMEOUT_MS;
+}
+
+static void host_send(uint8_t addr, uint8_t type, uint8_t seq, const uint8_t *pl, uint8_t len) {
+    uint8_t m[HM_HDR_LEN + HM_MAX_PAYLOAD] = { type, seq, 0, len };
+    if (len > HM_MAX_PAYLOAD) return;
+    if (len) memcpy(&m[HM_HDR_LEN], pl, len);
+    bus_send(addr, TAKO_MSG_HOST, m, (uint8_t)(HM_HDR_LEN + len));
+}
+
+static void host_result(int host, uint8_t seq, uint8_t req, uint8_t code) {
+    uint8_t p[2] = { req, code };
+    host_send((uint8_t)host, HM_RESULT, seq, p, 2);
+}
+
+// The slot. Replaced by every upload; never written to flash.
+static uint8_t  slot[TAKO_SLOT_MAX];
+static bool     slot_valid;
+static uint32_t slot_id, slot_size, slot_crc, slot_text_len, slot_ms;
+static uint8_t  slot_format, slot_origin;
+static int      up_host = -1;                  // upload in progress from this host
+static uint32_t up_got;
+
+static void send_slot(uint8_t addr, uint32_t now) {
+    uint8_t p[22] = {0};
+    if (slot_valid) {
+        hm_put32(&p[0], slot_id);
+        hm_put32(&p[4], slot_size);
+        hm_put32(&p[8], slot_crc);
+        p[12] = slot_format;
+        hm_put32(&p[13], slot_text_len);
+        p[17] = slot_origin;
+        hm_put32(&p[18], (now - slot_ms) / 1000u);
+    }
+    host_send(addr, HM_SLOT, 0, p, sizeof p);
+}
+
+// Downloads: one chunk every DL_PERIOD_US, round-robin over hosts, so the bus
+// never outruns an emulator's USB IN endpoint (one 64-byte report per ms).
+#define DL_PERIOD_US 2000
+static bool     dl_active[N_HOSTS];
+static uint32_t dl_off[N_HOSTS];
+static uint64_t dl_next_us;
+
+static void download_task(void) {
+    uint64_t t = time_us_64();
+    if (t < dl_next_us) return;
+    static int rr;
+    for (int k = 0; k < N_HOSTS; k++) {
+        int h = (rr + k) % N_HOSTS;
+        if (!dl_active[h]) continue;
+        if (!slot_valid) { dl_active[h] = false; continue; }   // slot replaced mid-way
+        uint8_t p[4 + HM_CHUNK];
+        uint32_t n = slot_size - dl_off[h];
+        if (n > HM_CHUNK) n = HM_CHUNK;
+        hm_put32(p, dl_off[h]);
+        memcpy(&p[4], &slot[dl_off[h]], n);
+        host_send((uint8_t)h, HM_SLOT_DATA, 0, p, (uint8_t)(4 + n));
+        dl_off[h] += n;
+        if (dl_off[h] >= slot_size) {
+            dl_active[h] = false;
+            LOG("[clip] host %d downloaded %lu bytes\n", h + 1, (unsigned long)slot_size);
+        }
+        rr = h + 1;
+        dl_next_us = t + DL_PERIOD_US;
+        return;
+    }
+}
+
+// Paste: Hyper+V sends PASTE_REQUEST; the app answers with INJECT once its
+// clipboard is set. Only that host, only within PASTE_WINDOW_MS, only a paste
+// chord: the vendor interface must never become a general keystroke injector.
+// Holding Hyper and tapping V pastes once per tap: each tap grants one INJECT.
+#define PASTE_WINDOW_MS 5000
+#define PASTE_MAX_QUEUED 8
+static int      paste_host = -1;
+static uint8_t  paste_credits;                 // INJECTs still allowed for paste_host
+static uint32_t paste_deadline;
+static int      inj_host = -1;                 // chord(s) waiting to be typed
+static uint8_t  inj_mods, inj_key, inj_count;
+static uint32_t inj_deadline, inj_next;       // inj_next: spacing between chords
+
+static bool paste_chord_ok(uint8_t mods, uint8_t key) {
+    switch (key) {
+    case HID_KEY_V:
+        return mods == KEYBOARD_MODIFIER_LEFTGUI ||                              // macOS
+               mods == KEYBOARD_MODIFIER_LEFTCTRL ||                             // Linux/Windows
+               mods == (KEYBOARD_MODIFIER_LEFTCTRL | KEYBOARD_MODIFIER_LEFTSHIFT); // terminals
+    case HID_KEY_Y:      return mods == KEYBOARD_MODIFIER_LEFTCTRL;              // Emacs yank
+    case HID_KEY_INSERT: return mods == KEYBOARD_MODIFIER_LEFTSHIFT;             // Shift+Insert
+    default:             return false;
+    }
+}
+
+static void host_msg(int host, const uint8_t *m, uint8_t len, uint32_t now) {
+    if (len < HM_HDR_LEN || HM_HDR_LEN + m[3] > len) return;
+    uint8_t type = m[0], seq = m[1], n = m[3];
+    const uint8_t *p = &m[HM_HDR_LEN];
+
+    switch (type) {
+    case HM_HELLO: {
+        bool was = app_present(host, now);
+        app_seen_ms[host] = now ? now : 1;
+        if (!was) LOG("[sumi] app up on host %d (proto %u, os %c)\n", host + 1,
+                      n > 0 ? p[0] : 0, n > 1 ? p[1] : '?');
+        uint8_t ack[3] = { TAKO_HOST_PROTO_VERSION, (uint8_t)host, N_HOSTS };
+        host_send((uint8_t)host, HM_HELLO_ACK, seq, ack, sizeof ack);
+        send_slot((uint8_t)host, now);
+        break;
+    }
+    case HM_CLIP_BEGIN: {
+        if (n < 17) return;
+        uint32_t size = hm_get32(&p[4]);
+        if (size == 0 || size > TAKO_SLOT_MAX) { host_result(host, seq, type, HR_TOO_BIG); return; }
+        for (int h = 0; h < N_HOSTS; h++) dl_active[h] = false;
+        slot_valid    = false;
+        slot_id       = hm_get32(&p[0]);
+        slot_size     = size;
+        slot_crc      = hm_get32(&p[8]);
+        slot_format   = p[12];
+        slot_text_len = hm_get32(&p[13]);
+        up_host = host;
+        up_got  = 0;
+        break;
+    }
+    case HM_CLIP_DATA: {
+        if (n < 4 || host != up_host) return;
+        uint32_t off = hm_get32(p), cnt = n - 4u;
+        if (off != up_got || up_got + cnt > slot_size) {
+            LOG("[clip] upload from host %d broke at %lu\n", host + 1, (unsigned long)up_got);
+            up_host = -1;
+            host_result(host, seq, HM_CLIP_BEGIN, HR_BAD_DATA);
+            return;
+        }
+        memcpy(&slot[off], &p[4], cnt);
+        up_got += cnt;
+        if (up_got < slot_size) return;
+        up_host = -1;
+        if (hm_crc32(0, slot, slot_size) != slot_crc) {
+            LOG("[clip] upload from host %d: CRC mismatch\n", host + 1);
+            host_result(host, seq, HM_CLIP_BEGIN, HR_BAD_DATA);
+            return;
+        }
+        slot_valid  = true;
+        slot_origin = (uint8_t)host;
+        slot_ms     = now;
+        LOG("[clip] slot <- host %d: %lu bytes (%lu chars)\n", host + 1,
+            (unsigned long)slot_size, (unsigned long)slot_text_len);
+        host_result(host, seq, HM_CLIP_BEGIN, HR_OK);
+        send_slot(TAKO_ADDR_BROADCAST, now);
+        break;
+    }
+    case HM_CLIP_FETCH:
+        if (n < 4 || !slot_valid || hm_get32(p) != slot_id) {
+            host_result(host, seq, type, HR_NO_SLOT);
+            return;
+        }
+        dl_off[host] = 0;
+        dl_active[host] = true;
+        break;
+    case HM_CLIP_CLEAR:
+        slot_valid = false;
+        LOG("[clip] slot cleared by host %d\n", host + 1);
+        send_slot(TAKO_ADDR_BROADCAST, now);
+        break;
+    case HM_INJECT:
+        if (n < 2 || host != paste_host || !paste_credits ||
+            (int32_t)(now - paste_deadline) >= 0 || !paste_chord_ok(p[0], p[1])) {
+            LOG("[clip] inject refused from host %d\n", host + 1);
+            host_result(host, seq, type, HR_REFUSED);
+            return;
+        }
+        paste_credits--;
+        if (inj_host == host && inj_mods == p[0] && inj_key == p[1]) {
+            if (inj_count < PASTE_MAX_QUEUED) inj_count++;
+        } else {
+            inj_host  = host;
+            inj_mods  = p[0];
+            inj_key   = p[1];
+            inj_count = 1;
+        }
+        inj_deadline = now + 3000;
+        host_result(host, seq, type, HR_OK);
+        break;
+    default:
+        break;                                 // unknown: newer app, ignore
+    }
+}
+
+// Frame parser per return line: START addr type len payload[len] crc8.
+typedef struct { uint8_t st, addr, type, len, idx, pl[TAKO_MAX_PAYLOAD]; } ret_parser_t;
+static ret_parser_t ret_par[N_HOSTS];
+
+static void ret_feed(int line, uint8_t b, uint32_t now) {
+    ret_parser_t *q = &ret_par[line];
+    switch (q->st) {
+    case 0: if (b == TAKO_START) q->st = 1; break;
+    case 1: q->addr = b; q->st = 2; break;
+    case 2: q->type = b; q->st = 3; break;
+    case 3: q->len = b; q->idx = 0;
+            q->st = (b > TAKO_MAX_PAYLOAD) ? 0 : (b ? 4 : 5); break;
+    case 4: q->pl[q->idx++] = b; if (q->idx == q->len) q->st = 5; break;
+    case 5: {
+        uint8_t buf[3 + TAKO_MAX_PAYLOAD] = { q->addr, q->type, q->len };
+        memcpy(&buf[3], q->pl, q->len);
+        q->st = 0;
+        if (tako_crc8(buf, 3u + q->len) != b) break;
+        // The line, not the addr byte, says who sent it: straps can be wrong.
+        if (q->type == TAKO_MSG_HOST) host_msg(line, q->pl, q->len, now);
+        break;
+    }
+    }
+}
+
+static void return_lines_task(uint32_t now) {
+    for (int i = 0; i < N_HOSTS; i++)
+        while (rx_tail[i] != rx_head[i]) {
+            uint8_t c = rx_ring[i][rx_tail[i] & (RX_RING - 1)];
+            rx_tail[i]++;
+            ret_feed(i, c, now);
+        }
+}
+
 // --------------------------------------------------------- hotkey FSM (kbd) --
 // Assumes boot keyboard reports: [mods][reserved][k0..k5]. We request boot
 // protocol at mount (below), so this holds. Trade-off: boot = 6KRO, no NKRO.
@@ -222,7 +518,7 @@ static void switch_to_host(int k) {
 // PREFIX_UP waits for the H to be released before listening, so a held H can't
 // be mistaken for the command key. Modifiers are ignored from here until DRAIN
 // ends; none of them reach any host.
-enum { HK_IDLE, HK_PREFIX_UP, HK_AWAIT_CMD, HK_DRAIN };
+enum { HK_IDLE, HK_PREFIX_UP, HK_AWAIT_CMD, HK_DRAIN, HK_CLIP };
 static int      hk_state = HK_IDLE;
 static uint32_t hk_deadline = 0;
 
@@ -286,6 +582,27 @@ static void hk_command(uint8_t key) {
     }
 }
 
+// Hyper+C / Hyper+V, caught on the first press and on every new press of C or V
+// while Hyper stays held (HK_CLIP).
+static uint8_t clip_prev[TAKO_KBD_LEN];        // previous report in HK_CLIP
+
+static void clip_chord(bool copy, uint32_t now) {
+    if (copy) {
+        LOG("[clip] Hyper+C on host %d\n", active_host + 1);
+        host_send((uint8_t)active_host, HM_CLIP_REQUEST, 0, NULL, 0);
+        return;
+    }
+    LOG("[clip] Hyper+V on host %d\n", active_host + 1);
+    uint8_t p[4];
+    hm_put32(p, slot_valid ? slot_id : 0);
+    host_send((uint8_t)active_host, HM_PASTE_REQUEST, 0, p, 4);
+    bool fresh = paste_host != active_host || (int32_t)(now - paste_deadline) >= 0;
+    if (fresh) paste_credits = 0;
+    if (paste_credits < PASTE_MAX_QUEUED) paste_credits++;
+    paste_host = active_host;
+    paste_deadline = now + PASTE_WINDOW_MS;
+}
+
 // Returns true if this report was consumed by the hotkey machinery (swallow).
 static bool hotkey_consume(const uint8_t *r, uint8_t len, uint32_t now) {
     if (len < 8) return false;                      // not a boot report; forward as-is
@@ -297,6 +614,16 @@ static bool hotkey_consume(const uint8_t *r, uint8_t len, uint32_t now) {
             hk_state = HK_PREFIX_UP;
             hk_deadline = now + HK_TIMEOUT_MS;
             LOG("[hk] prefix\n");
+            return true;
+        }
+        // Hyper+C / Hyper+V: clipboard, if the active host runs Sumi. Without
+        // it nothing there can read or set the clipboard, so pass the chord on.
+        if (mods_hyper(r[0]) && (kbd_has(r, HID_KEY_C) || kbd_has(r, HID_KEY_V)) &&
+            app_present(active_host, now)) {
+            mask_prefix_on_host(r[0]);
+            clip_chord(kbd_has(r, HID_KEY_C), now);
+            memcpy(clip_prev, r, TAKO_KBD_LEN);
+            hk_state = HK_CLIP;                     // swallow until all keys are up
             return true;
         }
         return false;                               // normal typing -> forward
@@ -321,6 +648,15 @@ static bool hotkey_consume(const uint8_t *r, uint8_t len, uint32_t now) {
     case HK_DRAIN:
         if (kbd_empty(r)) hk_state = HK_IDLE;        // all keys up -> resume
         return true;                                // swallow the command key's release
+
+    case HK_CLIP:                                   // after Hyper+C/V, Hyper still held
+        if (kbd_empty(r)) { hk_state = HK_IDLE; return true; }
+        if (mods_hyper(r[0])) {
+            if (kbd_has(r, HID_KEY_V) && !kbd_has(clip_prev, HID_KEY_V)) clip_chord(false, now);
+            if (kbd_has(r, HID_KEY_C) && !kbd_has(clip_prev, HID_KEY_C)) clip_chord(true, now);
+        }
+        memcpy(clip_prev, r, TAKO_KBD_LEN);
+        return true;
     }
     return false;
 }
@@ -391,6 +727,31 @@ static void note_activity(uint8_t src, const uint8_t *r, uint32_t now) {
         last_buttons = r[0];
     }
     if (changed) last_input_ms = now;
+}
+
+// Type the paste chord the app asked for, one per call (inj_count queues more).
+// Right away while the Hyper+V chord is still being swallowed (HK_CLIP): the host was sent an all-released report
+// when the chord was caught and sees none of the held keys, so nothing mixes
+// in. Once forwarding has resumed, wait for a moment with no key held, or the
+// chord's final release would also release a key the user is pressing.
+static void inject_task(uint32_t now) {
+    if (inj_host < 0) return;
+    if ((int32_t)(now - inj_deadline) >= 0) { LOG("[clip] inject timed out\n"); inj_host = -1; return; }
+    bool host_sees_nothing = ((hk_state == HK_DRAIN || hk_state == HK_CLIP) &&
+                              inj_host == active_host) ||
+                             (hk_state == HK_IDLE && kbd_empty(last_kbd));
+    if (!host_sees_nothing || (int32_t)(now - inj_next) < 0) return;
+    inj_next = now + 10;                       // 4 reports per chord; emulator queue holds 16
+    uint8_t k[TAKO_KBD_LEN] = { inj_mods, 0, 0, 0, 0, 0, 0, 0 };
+    bus_send((uint8_t)inj_host, TAKO_MSG_KBD, k, sizeof k);     // mods down
+    k[2] = inj_key;
+    bus_send((uint8_t)inj_host, TAKO_MSG_KBD, k, sizeof k);     // key down
+    k[2] = 0;
+    bus_send((uint8_t)inj_host, TAKO_MSG_KBD, k, sizeof k);     // key up
+    memset(k, 0, sizeof k);
+    bus_send((uint8_t)inj_host, TAKO_MSG_KBD, k, sizeof k);     // mods up
+    LOG("[clip] pasted on host %d\n", inj_host + 1);
+    if (--inj_count == 0) inj_host = -1;
 }
 
 static void handle_report(const evt_t *ev, uint32_t now) {
@@ -511,6 +872,9 @@ static void app_loop(void) {
         while (queue_try_remove(&evt_q, &ev))
             handle_evt(&ev, now);
         trace_drain();
+        return_lines_task(now);
+        download_task();
+        inject_task(now);
 
         // Tick: always sent, carrying live/idle. A change is announced at once,
         // so keep-awakes stop the moment you go idle and every host falls to its
@@ -640,7 +1004,7 @@ void tuh_hid_report_received_cb(uint8_t dev, uint8_t inst,
     if (slot && slot->src != SRC_IGNORE) {
         evt_t ev = { .ev = EV_REPORT, .src = slot->src, .dev = dev, .inst = inst,
                      .has_report_id = slot->has_report_id };
-        ev.len = (len > TAKO_MAX_PAYLOAD) ? TAKO_MAX_PAYLOAD : (uint8_t)len;
+        ev.len = (len > sizeof ev.data) ? (uint8_t)sizeof ev.data : (uint8_t)len;
         memcpy(ev.data, report, ev.len);
         queue_try_add(&evt_q, &ev);     // drop if full (never should be)
     }
@@ -664,11 +1028,13 @@ int main(void) {
     gpio_init(LED_PIN);
     gpio_set_dir(LED_PIN, GPIO_OUT);
 
-    // Inter-Pico bus (TX only in v1).
+    // Inter-Pico bus: TX to every emulator; RX is return line 0.
     uart_init(BUS_UART, BUS_BAUD);
     gpio_set_function(BUS_TX_PIN, GPIO_FUNC_UART);
     uart_set_format(BUS_UART, 8, 1, UART_PARITY_NONE);
     uart_set_fifo_enabled(BUS_UART, true);
+
+    return_lines_init();                                      // after the debug console (PIO1)
 
     queue_init(&evt_q, sizeof(evt_t), 64);
 

@@ -15,7 +15,7 @@
 
 #define TAKO_START          0xAAu
 #define TAKO_ADDR_BROADCAST 0xFFu
-#define TAKO_MAX_PAYLOAD    16      // boot kbd = 8; small mouse reports fit here
+#define TAKO_MAX_PAYLOAD    64      // HID reports are <= 8; HOST frames carry up to 64
 
 enum {
     TAKO_MSG_KBD   = 0x01,   // payload = boot keyboard report, 8 bytes (see TAKO_KBD_LEN)
@@ -26,6 +26,10 @@ enum {
                              // awake while not selected (emulator stores it in flash)
     TAKO_MSG_PING  = 0x20,   // unicast, payload <= TAKO_PING_MAX: link test. The emulator
                              // answers with a PONG on its return line.
+    TAKO_MSG_HOST  = 0x30,   // a Sumi message (tako_host_proto.h), first 4+len bytes
+                             // of the 64-byte report. Reader -> emulator: unicast, or
+                             // broadcast to every app. Emulator -> reader: on the
+                             // return line, addr = the emulator's own address.
     TAKO_MSG_PONG  = 0x21,   // emulator -> reader on the RETURN line (same frame format,
                              // addr = the emulator's own strap address). Payload = the ping
                              // payload, then [crc_err lo, hi][frames_ok lo, hi]: the
@@ -34,7 +38,7 @@ enum {
 
 // Return line (emulator GP0, UART0 TX, same baud as the bus): one wire per
 // emulator to the reader, so no contention. Same frame format as the bus.
-#define TAKO_PING_MAX       (TAKO_MAX_PAYLOAD - 4)
+#define TAKO_PING_MAX       12
 
 // Fixed payload layouts. The reader normalises whatever the real device sends
 // into these before it hits the wire, so an emulator can replay a frame without

@@ -4,7 +4,9 @@
 
 """Test the Tako emulator's vendor HID loopback (Sumi link, stage 1).
 
-The emulator echoes every 64-byte OUT report back as an IN report. This script
+The emulator echoes 64-byte OUT reports whose first byte is 0x7F (HM_ECHO in
+firmware/common/tako_host_proto.h) back as IN reports; anything else goes on to
+the reader. This script
 finds the vendor interface, then checks:
   1. round trips: one report at a time, verify the echo, measure latency;
   2. throughput: keep a few reports in flight, measure KB/s each way.
@@ -62,10 +64,13 @@ def open_dev(path):
     return d
 
 
+ECHO = 0x7F
+
+
 def payload(n):
-    """64 bytes that differ per report: a counter, then a pattern."""
-    head = n.to_bytes(4, "little")
-    return head + bytes((n * 7 + i) & 0xFF for i in range(REPORT - 4))
+    """64 bytes that differ per report: the echo type, a counter, then a pattern."""
+    head = bytes([ECHO]) + n.to_bytes(4, "little")
+    return head + bytes((n * 7 + i) & 0xFF for i in range(REPORT - 5))
 
 
 def send(d, data):
@@ -133,6 +138,7 @@ def main():
     try:
         while d.read(REPORT, 50):          # drain anything left from an earlier run
             pass
+        # A running Sumi app shares the interface: its reports would interleave.
         ok = round_trips(d, args.count)
         ok = throughput(d, args.count, args.window) and ok
     finally:
