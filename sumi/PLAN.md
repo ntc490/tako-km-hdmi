@@ -57,7 +57,8 @@ Documented but **deferred**: auto clipboard sync, the keystroke pedometer (count
 - Add a **third HID interface**: vendor usage page (e.g. 0xFF00), 64-byte IN and OUT reports. TinyUSB provides this as `TUD_HID_REPORT_DESC_GENERIC_INOUT`.
 - **No drivers needed.** hidapi works on macOS (IOHIDManager), Linux (hidraw) and Windows.
   - **macOS:** a vendor usage page shouldn't trigger the **Input Monitoring** prompt, which covers keyboard and mouse usages. That matters on the work MBP. Confirm in Phase 0.
-  - **Linux:** a udev rule gives your login session access to just this interface (`TAG+="uaccess"` on hidraw, matching Tako's VID:PID). You don't need the `input` group.
+  - **Linux:** a udev rule gives your login session access to just this interface (`TAG+="uaccess"` on hidraw, matching Tako's VID:PID and interface 2). You don't need the `input` group. The rule is `platform/70-tako-sumi.rules`.
+  - **Linux: use hidapi's `hidraw` backend** (`import hidraw as hid`). The pip `hidapi` package's default `hid` module on Linux is the **libusb** backend, which detaches the kernel driver when it opens a device: the emulator's keyboard would vanish from the system.
   - **Match on VID:PID *and* usage page.** `0xCAFE` is TinyUSB's placeholder VID, so other dev boards may share it.
 
 ### 3.2 Return line: the key prerequisite
@@ -176,6 +177,7 @@ Notes:
 In order of need:
 
 1. **Emulator: vendor HID interface with loopback.** Echo OUT reports back as IN reports. This needs no return line and lets the app's HID transport be tested against real hardware right away. An emulator is already plugged into this X1.
+   - **Built (2026-12-10), not yet tested on hardware.** Interface 2, usage page 0xFF00, 64-byte interrupt IN and OUT at 1 ms; the emulator queues up to 8 reports. Test with `tools/hid_loopback.py` (round-trip latency and throughput).
 2. **Return line hardware:** emulator GP0 → reader, a dedicated wire per emulator (GP9 + PIO1 receivers) or one shared polled wire (§3.2).
 3. **Bus protocol v2:**
    - Polling and the upstream frame.

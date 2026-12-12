@@ -33,6 +33,8 @@
 
 #define ITF_KEYBOARD    0
 #define ITF_MOUSE       1
+#define ITF_VENDOR      2        // 64-byte vendor HID: the Sumi app link
+#define VENDOR_REPORT   64
 
 #define TICK_TIMEOUT_MS 25000    // no tick this long (reader sends every 10 s) -> reader gone
 #define KEEPALIVE_MS    30000    // tap the host this often while live & non-selected
@@ -207,6 +209,34 @@ static void hid_flush(void) {
     }
 }
 
+// ------------------------------------------------------- vendor loopback ----
+// Sumi link, stage 1: every OUT report the app sends is echoed back as an IN
+// report, unchanged. Lets the app's HID transport be tested on real hardware
+// before the return line to the reader exists. Reports arrive in
+// tud_hid_set_report_cb and are queued; a full queue drops (and counts) them.
+#define VQ_LEN 8                                       // power of two
+static uint8_t  vq[VQ_LEN][VENDOR_REPORT];
+static uint8_t  vq_head, vq_tail;
+static uint32_t vq_rx, vq_tx, vq_dropped;
+
+static void vendor_rx(const uint8_t *buf, uint16_t len) {
+    vq_rx++;
+    if ((uint8_t)(vq_head - vq_tail) == VQ_LEN) { vq_dropped++; return; }
+    uint8_t *slot = vq[vq_head & (VQ_LEN - 1)];
+    memset(slot, 0, VENDOR_REPORT);
+    memcpy(slot, buf, len > VENDOR_REPORT ? VENDOR_REPORT : len);
+    vq_head++;
+}
+
+static void vendor_flush(void) {
+    if (vq_tail == vq_head || !tud_mounted() || tud_suspended()) return;
+    if (!tud_hid_n_ready(ITF_VENDOR)) return;
+    if (tud_hid_n_report(ITF_VENDOR, 0, vq[vq_tail & (VQ_LEN - 1)], VENDOR_REPORT)) {
+        vq_tail++;
+        vq_tx++;
+    }
+}
+
 // Mouse stats, at most once a second. Logging every report is NOT an option:
 // one line at 115200 takes ~4 ms, longer than the gap between 1 kHz reports, and
 // the bus UART's 32-byte FIFO overflows while printf blocks.
@@ -218,6 +248,12 @@ static void log_task(uint32_t now) {
         LOG("[mse] %lu frames/s -> %lu reports/s\n",
             (unsigned long)mouse_frames, (unsigned long)mouse_sent);
     mouse_frames = mouse_sent = 0;
+    static uint32_t vq_rx_logged;
+    if (vq_rx != vq_rx_logged) {
+        LOG("[vendor] loopback: %lu in, %lu out, %lu dropped\n",
+            (unsigned long)vq_rx, (unsigned long)vq_tx, (unsigned long)vq_dropped);
+        vq_rx_logged = vq_rx;
+    }
 #else
     (void)now;
 #endif
@@ -341,6 +377,7 @@ int main(void) {
         tud_task();
         while (uart_is_readable(BUS_UART)) bus_feed(uart_getc(BUS_UART));
         hid_flush();
+        vendor_flush();
         uint32_t now = to_ms_since_boot(get_absolute_time());
         keepalive_task(now);
         log_task(now);
@@ -365,9 +402,13 @@ uint16_t tud_hid_get_report_cb(uint8_t instance, uint8_t report_id,
     (void)instance; (void)report_id; (void)report_type; (void)buffer; (void)reqlen;
     return 0;
 }
-// Host LED state (Caps/Num/Scroll) arrives here — cached for a future return path.
+// Vendor interface: OUT reports from the Sumi app (interrupt OUT, or SET_REPORT
+// on hosts that use the control pipe). Keyboard: host LED state (Caps/Num/
+// Scroll) — ignored for now, cached for a future return path.
 void tud_hid_set_report_cb(uint8_t instance, uint8_t report_id,
                            hid_report_type_t report_type,
                            uint8_t const *buffer, uint16_t bufsize) {
-    (void)instance; (void)report_id; (void)report_type; (void)buffer; (void)bufsize;
+    (void)report_id;
+    if (instance == ITF_VENDOR && report_type == HID_REPORT_TYPE_OUTPUT)
+        vendor_rx(buffer, bufsize);
 }

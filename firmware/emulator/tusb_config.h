@@ -23,12 +23,12 @@
 #define CFG_TUD_ENDPOINT0_SIZE    64
 
 // Two HID interfaces (keyboard + mouse); nothing else.
-#define CFG_TUD_HID               2
+#define CFG_TUD_HID               3   // keyboard, mouse, vendor (Sumi link)
 #define CFG_TUD_CDC               0
 #define CFG_TUD_MSC               0
 #define CFG_TUD_MIDI              0
 #define CFG_TUD_VENDOR            0
 
-#define CFG_TUD_HID_EP_BUFSIZE    16
+#define CFG_TUD_HID_EP_BUFSIZE    64  // vendor reports are 64 bytes; kbd/mouse EPs stay 16
 
 #endif // _TUSB_CONFIG_H_

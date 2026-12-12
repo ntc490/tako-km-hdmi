@@ -1,0 +1,11 @@
+# Tako emulator's vendor HID interface (the Sumi app link): give the logged-in
+# user access to that one hidraw node, not the emulator's keyboard or mouse.
+#
+# Install:  sudo cp 70-tako-sumi.rules /etc/udev/rules.d/
+#           sudo udevadm control --reload && sudo udevadm trigger
+#
+# 0xCAFE is TinyUSB's placeholder vendor ID, so match the product ID and the
+# interface number (2 = vendor) too. usb_id fills in the ID_* variables from
+# the USB parents, which ATTRS{} can't combine across device levels.
+SUBSYSTEM=="hidraw", IMPORT{builtin}="usb_id"
+SUBSYSTEM=="hidraw", ENV{ID_VENDOR_ID}=="cafe", ENV{ID_MODEL_ID}=="7a10", ENV{ID_USB_INTERFACE_NUM}=="02", TAG+="uaccess"
