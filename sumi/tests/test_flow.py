@@ -1,0 +1,215 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (c) 2026 Nathan Crapo
+"""Copy/paste flows between two Sumi instances through a model of the reader.
+
+FakeReader mirrors the slot logic in firmware/reader/reader.c (host_msg): it
+checks the app side of the protocol, not the firmware itself.
+
+    sumi/.venv/bin/python sumi/tests/test_flow.py
+"""
+
+import os
+import struct
+import sys
+import time
+import zlib
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
+
+from PySide6.QtCore import QObject, Signal                      # noqa: E402
+from PySide6.QtWidgets import QApplication                      # noqa: E402
+
+from sumi import app as sumi_app, clipboard, paste, proto       # noqa: E402
+
+PASTE_CHORDS = {(proto.MOD_LCTRL, proto.KEY_V), (proto.MOD_LGUI, proto.KEY_V),
+                (proto.MOD_LCTRL | proto.MOD_LSHIFT, proto.KEY_V),
+                (proto.MOD_LCTRL, proto.KEY_Y), (proto.MOD_LSHIFT, proto.KEY_INSERT)}
+
+
+class FakeLink(QObject):
+    message = Signal(object)
+    connected = Signal(bool)
+
+    def __init__(self, reader, host):
+        super().__init__()
+        self.reader, self.host = reader, host
+
+    def send(self, report):
+        self.reader.receive(self.host, report)
+
+    def send_many(self, reports):
+        for r in reports:
+            self.send(r)
+
+
+class FakeReader:
+    def __init__(self):
+        self.links = {}
+        self.slot = None            # dict(id, data, crc, text_len, origin)
+        self.up = None
+        self.paste_host = None
+        self.credits = 0
+        self.injected = []          # (host, mods, key)
+
+    def to(self, host, type_, payload=b"", seq=0):
+        self.links[host].message.emit(proto.decode(proto.encode(type_, payload, seq)))
+
+    def slot_payload(self):
+        s = self.slot
+        if not s:
+            return bytes(22)
+        return struct.pack("<IIIBIBI", s["id"], len(s["data"]), s["crc"], proto.TEXT_ZLIB,
+                           s["text_len"], s["origin"], 0)
+
+    def receive(self, host, report):
+        m = proto.decode(report)
+        p = m.payload
+        if m.type == proto.CLIP_BEGIN:
+            id_, size, crc, fmt, text_len = struct.unpack("<IIIBI", p[:17])
+            if size > proto.SLOT_MAX:
+                return self.to(host, proto.RESULT, bytes([m.type, proto.TOO_BIG]))
+            self.slot = None
+            self.up = dict(host=host, id=id_, size=size, crc=crc, text_len=text_len, data=bytearray())
+        elif m.type == proto.CLIP_DATA:
+            u = self.up
+            off = struct.unpack("<I", p[:4])[0]
+            assert u and u["host"] == host and off == len(u["data"])
+            u["data"] += p[4:]
+            if len(u["data"]) == u["size"]:
+                self.up = None
+                ok = zlib.crc32(bytes(u["data"])) == u["crc"]
+                if ok:
+                    self.slot = dict(id=u["id"], data=bytes(u["data"]), crc=u["crc"],
+                                     text_len=u["text_len"], origin=host)
+                self.to(host, proto.RESULT, bytes([proto.CLIP_BEGIN, proto.OK if ok else proto.BAD_DATA]))
+                for h in self.links:
+                    self.to(h, proto.SLOT, self.slot_payload())
+        elif m.type == proto.CLIP_FETCH:
+            id_ = struct.unpack("<I", p[:4])[0]
+            if not self.slot or self.slot["id"] != id_:
+                return self.to(host, proto.RESULT, bytes([m.type, proto.NO_SLOT]))
+            d = self.slot["data"]
+            for off in range(0, len(d), proto.CHUNK):
+                self.to(host, proto.SLOT_DATA, struct.pack("<I", off) + d[off:off + proto.CHUNK])
+        elif m.type == proto.CLIP_CLEAR:
+            self.slot = None
+            for h in self.links:
+                self.to(h, proto.SLOT, self.slot_payload())
+        elif m.type == proto.INJECT:
+            chord = (p[0], p[1])
+            if host != self.paste_host or not self.credits or chord not in PASTE_CHORDS:
+                return self.to(host, proto.RESULT, bytes([m.type, proto.REFUSED]))
+            self.credits -= 1
+            self.injected.append((host, *chord))
+
+    def hello(self, host):
+        self.to(host, proto.HELLO_ACK, bytes([proto.PROTO_VERSION, host, 4]))
+        self.to(host, proto.SLOT, self.slot_payload())
+
+    def hyper_c(self, host):
+        self.to(host, proto.CLIP_REQUEST)
+
+    def hyper_v(self, host):
+        self.credits = self.credits + 1 if self.paste_host == host else 1
+        self.paste_host = host
+        self.to(host, proto.PASTE_REQUEST, struct.pack("<I", self.slot["id"] if self.slot else 0))
+
+
+def wait(app, ms):
+    end = time.monotonic() + ms / 1000
+    while time.monotonic() < end:
+        app.processEvents()
+        time.sleep(0.005)
+
+
+def main():
+    app = QApplication(sys.argv)
+    reader = FakeReader()
+    clip = {0: "", 1: ""}          # per-host fake clipboards
+    current = [0]                  # which host's clipboard the patched functions use
+    def get_text():
+        if not clip[current[0]]:
+            raise clipboard.ClipboardError("the clipboard is empty")
+        if clip[current[0]] == "SECRET":
+            raise clipboard.ClipboardError("that's a password-manager entry; not sharing it")
+        return clip[current[0]]
+    def set_text(t):
+        clip[current[0]] = t
+    clipboard.get_text, clipboard.set_text = get_text, set_text
+    paste.chord = lambda apps: (proto.MOD_LCTRL, proto.KEY_V)
+
+    notes = []
+    apps = {}
+    for h in (0, 1):
+        link = FakeLink(reader, h)
+        reader.links[h] = link
+        s = sumi_app.Sumi(link, {"hosts": {"1": "ThinkPad"}})
+        s.notify.connect(lambda t, x, h=h: notes.append((h, t, x)))
+        link.connected.emit(True)
+        reader.hello(h)
+        apps[h] = s
+    assert apps[0].host == 0 and apps[1].host == 1 and apps[0].host_name(0) == "ThinkPad"
+
+    # 1. Copy on host 0, paste on host 1 (downloads), then again (cached).
+    text = "héllo from the ThinkPad\n" + "line two " * 500       # several KB, non-ASCII
+    current[0] = 0; clip[0] = text
+    reader.hyper_c(0)
+    assert reader.slot and zlib.decompress(reader.slot["data"]).decode() == text
+    assert apps[1].slot.id == reader.slot["id"] and apps[1].slot.text_len == len(text)
+    assert apps[0].slot_preview() == "héllo from the ThinkPad"
+    current[0] = 1
+    reader.hyper_v(1); wait(app, 300)
+    assert clip[1] == text and reader.injected[-1] == (1, proto.MOD_LCTRL, proto.KEY_V)
+    clip[1] = "something else"
+    reader.hyper_v(1); wait(app, 300)
+    assert clip[1] == text and len(reader.injected) == 2, "second paste uses the cache"
+    print("ok  copy on host 0, paste on host 1 (download, then cache)")
+
+    # 2. Paste with an empty slot; clear.
+    apps[0].clear_slot()
+    assert reader.slot is None and apps[1].slot.empty
+    reader.hyper_v(1); wait(app, 50)
+    assert notes[-1][1] == "Nothing to paste" and len(reader.injected) == 2
+    print("ok  empty slot: clear, then Hyper+V says so")
+
+    # 3. Refusals: password entry, empty clipboard, too big.
+    current[0] = 0; clip[0] = "SECRET"
+    reader.hyper_c(0)
+    assert reader.slot is None and "password" in notes[-1][2]
+    clip[0] = ""
+    reader.hyper_c(0)
+    assert notes[-1][1] == "Not copied"
+    clip[0] = os.urandom(100_000).hex()                   # incompressible-ish, > 64 KB
+    reader.hyper_c(0)
+    assert reader.slot is None and "Too big" in notes[-1][2]
+    print("ok  refused: password entry, empty clipboard, too big")
+
+    # 4. Hyper held, V tapped three times: three pastes, also mid-download.
+    current[0] = 0; clip[0] = "tap tap"
+    reader.hyper_c(0)
+    current[0] = 1
+    n0 = len(reader.injected)
+    held = []                                             # SLOT_DATA held back
+    real_to = reader.to
+    reader.to = lambda h, t, p=b"", seq=0: held.append((h, t, p, seq)) if t == proto.SLOT_DATA \
+        else real_to(h, t, p, seq)
+    reader.hyper_v(1); reader.hyper_v(1)                  # second tap while downloading
+    reader.to = real_to
+    for args in held:
+        real_to(*args)
+    wait(app, 300)
+    reader.hyper_v(1); wait(app, 300)                     # third tap: from cache
+    assert len(reader.injected) == n0 + 3 and clip[1] == "tap tap", reader.injected[n0:]
+    print("ok  Hyper held, V x3: three pastes (two during a download, one cached)")
+
+    # 5. INJECT without a pending paste is refused by the reader.
+    reader.paste_host = None                              # the reader's 5 s window expires
+    apps[1].link.send(proto.inject(proto.MOD_LCTRL, proto.KEY_V))
+    assert notes[-1] == (1, "Not pasted", "Tako refused the paste keystroke")
+    print("ok  INJECT outside a paste is refused")
+    print("all passed")
+
+
+if __name__ == "__main__":
+    main()

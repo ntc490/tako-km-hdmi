@@ -9,7 +9,7 @@
 
 See [`../docs/README.md`](../docs/README.md) for the full description.
 
-Status: **planning** (2026-12-10, revised the same day). Nothing is built. Tako's firmware needs new capabilities first (§5), so the app starts against a simulator.
+Status: **v0.1 built 2026-12-11, not yet tested end to end.** Hyper+C / Hyper+V clipboard sharing over the real hardware (firmware protocol v2 + a minimal tray app); see [README.md](README.md). Skipped the simulator: the hardware link was already proven. Modes, host switching and the keep-awake view are next.
 
 ---
 
@@ -181,17 +181,17 @@ In order of need:
 1. **Emulator: vendor HID interface with loopback.** Echo OUT reports back as IN reports. This needs no return line and lets the app's HID transport be tested against real hardware right away. An emulator is already plugged into this X1.
    - **Done, tested on Linux 2026-12-11.** Interface 2, usage page 0xFF00, 64-byte interrupt IN and OUT at 1 ms; the emulator queues up to 8 reports. `tools/hid_loopback.py` on the X1: 500/500 echoes, ~2 ms round trip, 992 reports/s = 62 KB/s each way (the 64 KB/s ceiling for one 64-byte report per ms). Opened without sudo through the udev rule. **macOS: passed on the work MacBook 2026-12-11** (hidapi native backend).
 2. **Return line hardware:** emulator GP0 → reader, a dedicated wire per emulator (GP9 + PIO1 receivers) or one shared polled wire (§3.2).
-3. **Bus protocol v2:**
+3. **Bus protocol v2:** *(clipboard subset built 2026-12-11: `TAKO_MSG_HOST` frames carry `tako_host_proto.h` messages; bus payload 64; no polling needed with dedicated return lines)*
    - Polling and the upstream frame.
    - Larger payloads for data frames. `TAKO_MAX_PAYLOAD` is 16 today; data frames want ~60.
    - New message types for §6.
    - Old emulators ignore unknown types (already the rule).
-4. **Reader:**
+4. **Reader:** *(built 2026-12-11: return-line receivers on interrupts, the slot, Hyper+C/V, paste-chord injection; not yet: type-out fallback, status, app commands)*
    - Hyper+C / Hyper+V intercept. Hyper+C passes through when the active host has no app; Hyper+V falls back to typing the slot out (ASCII only, ~4 KB cap).
    - The clipboard slot.
    - Status snapshot.
    - Serving app commands (switch host, apply mode, relink, set override).
-5. **Emulator:**
+5. **Emulator:** *(built 2026-12-11: relay between the vendor interface and the bus/return line; app presence and chord injection live in the reader instead)*
    - App-presence heartbeat.
    - Relaying between the vendor HID interface and the bus.
    - Whitelisted chord injection after Hyper is released.

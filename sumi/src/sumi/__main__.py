@@ -1,0 +1,66 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (c) 2026 Nathan Crapo
+"""Sumi entry point: `python -m sumi` or the `sumi` script.
+
+Config (optional): ~/.config/sumi/config.toml
+    [hosts]                 # names for Tako's host numbers (Hyper+H 1..4)
+    1 = "ThinkPad"
+    [paste]                 # app id -> chord, on top of the built-in table
+    "org.kde.konsole" = "ctrl+shift+v"
+"""
+
+import argparse
+import logging
+import signal
+import sys
+import tomllib
+from pathlib import Path
+
+from PySide6.QtCore import QTimer
+from PySide6.QtWidgets import QApplication, QSystemTrayIcon
+
+from .app import Sumi
+from .link import HidLink
+from .tray import Tray
+
+CONFIG = Path.home() / ".config" / "sumi" / "config.toml"
+
+
+def load_config() -> dict:
+    try:
+        return tomllib.loads(CONFIG.read_text())
+    except FileNotFoundError:
+        return {}
+    except tomllib.TOMLDecodeError as e:
+        logging.warning("ignoring %s: %s", CONFIG, e)
+        return {}
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(prog="sumi", description="Tray app for the Tako KM switch")
+    ap.add_argument("-v", "--verbose", action="store_true")
+    args = ap.parse_args()
+    logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
+                        format="%(asctime)s %(name)s: %(message)s", datefmt="%H:%M:%S")
+
+    app = QApplication(sys.argv)
+    app.setApplicationName("Sumi")
+    app.setQuitOnLastWindowClosed(False)
+    signal.signal(signal.SIGINT, lambda *_: app.quit())   # Ctrl+C in the terminal
+
+    if not QSystemTrayIcon.isSystemTrayAvailable():
+        logging.warning("no system tray found (Waybar needs a \"tray\" module); "
+                        "running without an icon")
+
+    link = HidLink()
+    sumi = Sumi(link, load_config())
+    tray = Tray(sumi)  # noqa: F841 (kept alive)
+    link.start()
+    app.aboutToQuit.connect(link.stop)
+    tick = QTimer(interval=250, timeout=lambda: None)   # lets Python see SIGINT
+    tick.start()
+    return app.exec()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

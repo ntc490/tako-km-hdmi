@@ -14,3 +14,6 @@ __pycache__/
 
 # local notes
 resume.txt
+
+# Python packaging
+*.egg-info/

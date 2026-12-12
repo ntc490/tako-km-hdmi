@@ -1,0 +1,221 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (c) 2026 Nathan Crapo
+"""The clipboard flows, driven by messages from Tako.
+
+Hyper+C (reader -> CLIP_REQUEST): read the clipboard, compress, upload to the
+reader's desk slot. Hyper+V (reader -> PASTE_REQUEST): download the slot unless
+it's already cached, set the clipboard, then ask the reader to type the paste
+chord (INJECT). The reader accepts INJECT only within 5 s of its request.
+"""
+
+import logging
+import random
+import time
+import zlib
+
+from PySide6.QtCore import QObject, QTimer, Signal
+
+from . import clipboard, paste, proto
+
+log = logging.getLogger(__name__)
+
+FETCH_TIMEOUT_MS = 4000      # under the reader's 5 s paste window
+UPLOAD_TIMEOUT_MS = 8000     # 64 KB at ~28 KB/s, plus margin
+SET_SETTLE_MS = 60           # let the clipboard owner settle before the chord lands
+
+
+class Sumi(QObject):
+    changed = Signal()                  # status worth redrawing
+    notify = Signal(str, str)           # title, text
+
+    def __init__(self, link, config):
+        super().__init__()
+        self.link = link
+        self.config = config
+        self.connected = False
+        self.host = None                # this computer's host index, from HELLO_ACK
+        self.slot = None                # proto.SlotInfo
+        self.slot_rx = 0.0              # monotonic time the slot info arrived
+        self.cache = {}                 # slot id -> text this app uploaded or downloaded
+        self._upload = None             # (id, text)
+        self._fetch = None              # {"id", "buf", "got", "info"}
+        self._fetch_timer = QTimer(self, singleShot=True, timeout=self._fetch_timeout)
+        self._upload_timer = QTimer(self, singleShot=True, timeout=self._upload_timeout)
+        link.message.connect(self.on_message)
+        link.connected.connect(self.on_connected)
+
+    # ---- status for the UI --------------------------------------------------
+    def host_name(self, index: int | None) -> str:
+        if index is None:
+            return "?"
+        return self.config.get("hosts", {}).get(str(index + 1), f"host {index + 1}")
+
+    def slot_age_s(self) -> int:
+        return self.slot.age_s + int(time.monotonic() - self.slot_rx) if self.slot else 0
+
+    def slot_preview(self) -> str | None:
+        text = self.cache.get(self.slot.id) if self.slot and not self.slot.empty else None
+        if text is None:
+            return None
+        line = text.strip().splitlines()[0] if text.strip() else ""
+        return line[:60] + ("…" if len(line) > 60 else "")
+
+    def clear_slot(self) -> None:
+        self.link.send(proto.encode(proto.CLIP_CLEAR))
+
+    # ---- link events --------------------------------------------------------
+    def on_connected(self, up: bool) -> None:
+        self.connected = up
+        if not up:
+            self.host = None
+            self._fetch = self._upload = None
+        self.changed.emit()
+
+    def on_message(self, m: proto.Message) -> None:
+        handler = {
+            proto.HELLO_ACK: self._on_hello_ack,
+            proto.SLOT: self._on_slot,
+            proto.CLIP_REQUEST: self._on_clip_request,
+            proto.PASTE_REQUEST: self._on_paste_request,
+            proto.SLOT_DATA: self._on_slot_data,
+            proto.RESULT: self._on_result,
+        }.get(m.type)
+        if handler:
+            handler(m)
+
+    def _on_hello_ack(self, m):
+        if len(m.payload) < 3:
+            return
+        version, host = m.payload[0], m.payload[1]
+        if version != proto.PROTO_VERSION:
+            self.notify.emit("Sumi", f"Tako speaks protocol {version}, this app {proto.PROTO_VERSION}: "
+                             "update one of them")
+        if host != self.host:
+            self.host = host
+            log.info("this computer is %s", self.host_name(host))
+            self.changed.emit()
+
+    def _on_slot(self, m):
+        new = proto.SlotInfo.parse(m.payload)
+        old_id = self.slot.id if self.slot and not self.slot.empty else None
+        self.slot, self.slot_rx = new, time.monotonic()
+        if new.empty:
+            self.cache.clear()
+        else:
+            self.cache = {k: v for k, v in self.cache.items() if k == new.id}
+        if (None if new.empty else new.id) != old_id:
+            self.changed.emit()
+
+    # ---- Hyper+C ------------------------------------------------------------
+    def _on_clip_request(self, m):
+        try:
+            text = clipboard.get_text()
+        except clipboard.ClipboardError as e:
+            self.notify.emit("Not copied", str(e).capitalize())
+            return
+        except (OSError, Exception) as e:      # wl-paste missing, timeouts
+            log.exception("reading the clipboard")
+            self.notify.emit("Not copied", f"Couldn't read the clipboard: {e}")
+            return
+        data = zlib.compress(text.encode("utf-8"), 9)
+        if len(data) > proto.SLOT_MAX:
+            self.notify.emit("Not copied", f"Too big for Tako: {len(data) // 1024} KB compressed, "
+                             f"limit {proto.SLOT_MAX // 1024} KB")
+            return
+        id_ = random.getrandbits(32) or 1
+        self._upload = (id_, text)
+        self.link.send(proto.clip_begin(id_, data, zlib.crc32(data), len(text)))
+        self.link.send_many(proto.clip_chunks(data))
+        self._upload_timer.start(UPLOAD_TIMEOUT_MS)
+        log.info("uploading %d chars (%d bytes compressed)", len(text), len(data))
+
+    def _upload_timeout(self):
+        if self._upload:
+            self._upload = None
+            self.notify.emit("Not copied", "Tako didn't confirm the upload")
+
+    def _on_result(self, m):
+        if len(m.payload) < 2:
+            return
+        req, code = m.payload[0], m.payload[1]
+        if req == proto.CLIP_BEGIN and self._upload:
+            id_, text = self._upload
+            self._upload = None
+            self._upload_timer.stop()
+            if code == proto.OK:
+                self.cache = {id_: text}
+                log.info("upload confirmed")
+            else:
+                self.notify.emit("Not copied", f"Tako: {proto.RESULT_TEXT.get(code, code)}")
+        elif req == proto.CLIP_FETCH and self._fetch:
+            self._fetch = None
+            self._fetch_timer.stop()
+            self.notify.emit("Not pasted", f"Tako: {proto.RESULT_TEXT.get(code, code)}")
+        elif req == proto.INJECT and code != proto.OK:
+            self.notify.emit("Not pasted", "Tako refused the paste keystroke")
+
+    # ---- Hyper+V ------------------------------------------------------------
+    def _on_paste_request(self, m):
+        id_ = int.from_bytes(m.payload[:4], "little") if len(m.payload) >= 4 else 0
+        if id_ == 0:
+            self.notify.emit("Nothing to paste", "Tako's clipboard is empty: Hyper+C to fill it")
+            return
+        if id_ in self.cache:
+            self._deliver(self.cache[id_])
+            return
+        if self._fetch and self._fetch["id"] == id_:         # Hyper held, V tapped again
+            self._fetch["pastes"] += 1
+            return
+        info = self.slot if self.slot and self.slot.id == id_ else None
+        if info is None:
+            self.notify.emit("Not pasted", "Tako's clipboard changed; try again")
+            return
+        self._fetch = {"id": id_, "buf": bytearray(info.size), "got": 0, "info": info, "pastes": 1}
+        self.link.send(proto.clip_fetch(id_))
+        self._fetch_timer.start(FETCH_TIMEOUT_MS)
+
+    def _on_slot_data(self, m):
+        f = self._fetch
+        if not f or len(m.payload) < 4:
+            return
+        off = int.from_bytes(m.payload[:4], "little")
+        chunk = m.payload[4:]
+        if off != f["got"] or off + len(chunk) > len(f["buf"]):
+            self._fetch = None
+            self._fetch_timer.stop()
+            self.notify.emit("Not pasted", "Download from Tako broke off; try again")
+            return
+        f["buf"][off:off + len(chunk)] = chunk
+        f["got"] += len(chunk)
+        if f["got"] < len(f["buf"]):
+            return
+        self._fetch = None
+        self._fetch_timer.stop()
+        data = bytes(f["buf"])
+        if zlib.crc32(data) != f["info"].crc32:
+            self.notify.emit("Not pasted", "Download from Tako was corrupted; try again")
+            return
+        try:
+            text = zlib.decompress(data).decode("utf-8")
+        except (zlib.error, UnicodeDecodeError):
+            self.notify.emit("Not pasted", "Tako's clipboard isn't valid text")
+            return
+        self.cache = {f["id"]: text}
+        self._deliver(text, f["pastes"])
+
+    def _fetch_timeout(self):
+        if self._fetch:
+            self._fetch = None
+            self.notify.emit("Not pasted", "Download from Tako timed out")
+
+    def _deliver(self, text: str, times: int = 1) -> None:
+        try:
+            clipboard.set_text(text)
+        except Exception as e:
+            log.exception("setting the clipboard")
+            self.notify.emit("Not pasted", f"Couldn't set the clipboard: {e}")
+            return
+        mods, key = paste.chord(self.config.get("paste", {}))
+        QTimer.singleShot(SET_SETTLE_MS, lambda: self.link.send_many([proto.inject(mods, key)] * times))
+        log.info("pasting %d chars%s", len(text), f" x{times}" if times > 1 else "")
+        self.changed.emit()

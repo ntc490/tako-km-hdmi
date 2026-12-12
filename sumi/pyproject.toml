@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[project]
+name = "sumi"
+version = "0.1.0"
+description = "Tray app for the Tako KM switch: shared clipboard over Tako's USB link"
+requires-python = ">=3.11"
+license = "GPL-3.0-or-later"
+dependencies = ["PySide6>=6.6", "hidapi>=0.14"]
+
+[project.scripts]
+sumi = "sumi.__main__:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
