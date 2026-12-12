@@ -7,9 +7,10 @@ is one 64-byte HID report: [type][seq][flags][len][payload <= 60], little-endian
 """
 
 import struct
+import zlib
 from dataclasses import dataclass
 
-PROTO_VERSION = 1
+PROTO_VERSION = 2
 REPORT_LEN = 64
 HDR_LEN = 4
 MAX_PAYLOAD = REPORT_LEN - HDR_LEN          # 60
@@ -28,7 +29,30 @@ OK, TOO_BIG, BAD_DATA, NO_SLOT, REFUSED = range(5)
 RESULT_TEXT = {OK: "ok", TOO_BIG: "too big", BAD_DATA: "transfer failed",
                NO_SLOT: "slot empty or replaced", REFUSED: "refused"}
 
-TEXT_ZLIB = 1                               # slot format
+# Slot formats. TEXT_ASCII is uploaded uncompressed whenever the text qualifies,
+# so the reader can type it out on a computer without Sumi.
+TEXT_ZLIB, TEXT_ASCII = 1, 2
+TYPEOUT_MAX = 4096
+
+
+def typeable(text: str) -> bool:
+    """Short, plain ASCII the reader can type: printable, newlines, tabs."""
+    return len(text) <= TYPEOUT_MAX and all(" " <= c <= "~" or c in "\n\t\r" for c in text)
+
+
+def pack_text(text: str) -> tuple[int, bytes]:
+    """(format, slot bytes) for this text."""
+    if typeable(text):
+        return TEXT_ASCII, text.encode("ascii")
+    return TEXT_ZLIB, zlib.compress(text.encode("utf-8"), 9)
+
+
+def unpack_text(fmt: int, data: bytes) -> str:
+    if fmt == TEXT_ASCII:
+        return data.decode("ascii")
+    if fmt == TEXT_ZLIB:
+        return zlib.decompress(data).decode("utf-8")
+    raise ValueError(f"unknown slot format {fmt}")
 
 # HID keyboard modifiers and keys for INJECT
 MOD_LCTRL, MOD_LSHIFT, MOD_LGUI = 0x01, 0x02, 0x08
@@ -82,8 +106,8 @@ def hello(os_code: str) -> bytes:
     return encode(HELLO, bytes([PROTO_VERSION, ord(os_code)]))
 
 
-def clip_begin(id_: int, data: bytes, crc: int, text_len: int) -> bytes:
-    return encode(CLIP_BEGIN, struct.pack("<IIIBI", id_, len(data), crc, TEXT_ZLIB, text_len))
+def clip_begin(id_: int, data: bytes, crc: int, text_len: int, fmt: int) -> bytes:
+    return encode(CLIP_BEGIN, struct.pack("<IIIBI", id_, len(data), crc, fmt, text_len))
 
 
 def clip_chunks(data: bytes) -> list[bytes]:

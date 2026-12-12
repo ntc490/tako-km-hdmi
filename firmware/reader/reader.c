@@ -368,6 +368,66 @@ static int      inj_host = -1;                 // chord(s) waiting to be typed
 static uint8_t  inj_mods, inj_key, inj_count;
 static uint32_t inj_deadline, inj_next;       // inj_next: spacing between chords
 
+// Type-out: Hyper+V on a host without Sumi types the slot as keystrokes, if
+// it's an HF_TEXT_ASCII clip. US layout: the host must be on a US layout with
+// any IME off. Each character is a press report then a release report,
+// TYPE_STEP_MS apart (~250 chars/s); a new physical key press stops it.
+#define TYPE_STEP_MS 2
+static const uint8_t ascii_kc[128][2] = { HID_ASCII_TO_KEYCODE };
+static int      to_host = -1;                  // typing into this host
+static uint32_t to_pos, to_next;
+static bool     to_key_down;
+
+static bool slot_typeable(void) {
+    return slot_valid && slot_format == HF_TEXT_ASCII && slot_size <= TAKO_TYPEOUT_MAX;
+}
+
+static void typeout_stop(const char *why) {
+    if (to_host < 0) return;
+    if (to_key_down) {                         // never leave a key held on the host
+        static const uint8_t zero[TAKO_KBD_LEN] = {0};
+        bus_send((uint8_t)to_host, TAKO_MSG_KBD, zero, sizeof zero);
+    }
+    LOG("[clip] type-out on host %d %s at %lu/%lu\n", to_host + 1, why,
+        (unsigned long)to_pos, (unsigned long)slot_size);
+    to_host = -1;
+    to_key_down = false;
+}
+
+static void typeout_start(int host, uint32_t now) {
+    typeout_stop("restarted");
+    to_host = host;
+    to_pos = 0;
+    to_key_down = false;
+    to_next = now;
+    LOG("[clip] typing %lu chars on host %d\n", (unsigned long)slot_size, host + 1);
+}
+
+static void typeout_task(uint32_t now) {
+    if (to_host < 0 || (int32_t)(now - to_next) < 0) return;
+    if (!slot_typeable()) { typeout_stop("stopped: slot changed"); return; }
+    uint8_t k[TAKO_KBD_LEN] = {0};
+    if (to_key_down) {                         // release the previous character
+        bus_send((uint8_t)to_host, TAKO_MSG_KBD, k, sizeof k);
+        to_key_down = false;
+        to_next = now + TYPE_STEP_MS;
+        if (to_pos >= slot_size) typeout_stop("done");
+        return;
+    }
+    while (to_pos < slot_size) {
+        uint8_t c = slot[to_pos++];
+        bool ok = (c >= 0x20 && c < 0x7F) || c == '\n' || c == '\t';
+        if (!ok || !ascii_kc[c][1]) continue;  // \r and anything unexpected: skip
+        k[0] = ascii_kc[c][0] ? KEYBOARD_MODIFIER_LEFTSHIFT : 0;
+        k[2] = ascii_kc[c][1];
+        bus_send((uint8_t)to_host, TAKO_MSG_KBD, k, sizeof k);
+        to_key_down = true;
+        to_next = now + TYPE_STEP_MS;
+        return;
+    }
+    typeout_stop("done");
+}
+
 static bool paste_chord_ok(uint8_t mods, uint8_t key) {
     switch (key) {
     case HID_KEY_V:
@@ -401,6 +461,7 @@ static void host_msg(int host, const uint8_t *m, uint8_t len, uint32_t now) {
         uint32_t size = hm_get32(&p[4]);
         if (size == 0 || size > TAKO_SLOT_MAX) { host_result(host, seq, type, HR_TOO_BIG); return; }
         for (int h = 0; h < N_HOSTS; h++) dl_active[h] = false;
+        typeout_stop("stopped: new upload");
         slot_valid    = false;
         slot_id       = hm_get32(&p[0]);
         slot_size     = size;
@@ -587,6 +648,13 @@ static void hk_command(uint8_t key) {
 static uint8_t clip_prev[TAKO_KBD_LEN];        // previous report in HK_CLIP
 
 static void clip_chord(bool copy, uint32_t now) {
+    if (!app_present(active_host, now)) {      // only Hyper+V gets here: type it out
+        if (copy) return;
+        if (slot_typeable()) { if (to_host < 0) typeout_start(active_host, now); }
+        else LOG("[clip] Hyper+V on host %d: no Sumi there, and the slot %s\n", active_host + 1,
+                 slot_valid ? "isn't short ASCII text, so it can't be typed" : "is empty");
+        return;
+    }
     if (copy) {
         LOG("[clip] Hyper+C on host %d\n", active_host + 1);
         host_send((uint8_t)active_host, HM_CLIP_REQUEST, 0, NULL, 0);
@@ -617,11 +685,14 @@ static bool hotkey_consume(const uint8_t *r, uint8_t len, uint32_t now) {
             return true;
         }
         // Hyper+C / Hyper+V: clipboard, if the active host runs Sumi. Without
-        // it nothing there can read or set the clipboard, so pass the chord on.
-        if (mods_hyper(r[0]) && (kbd_has(r, HID_KEY_C) || kbd_has(r, HID_KEY_V)) &&
-            app_present(active_host, now)) {
+        // it nothing there can read or set the clipboard: Hyper+C passes on
+        // to the host, and Hyper+V types the slot out (or passes on if the
+        // slot is empty).
+        bool app = app_present(active_host, now);
+        bool c = kbd_has(r, HID_KEY_C), v = kbd_has(r, HID_KEY_V);
+        if (mods_hyper(r[0]) && ((app && (c || v)) || (!app && v && slot_valid))) {
             mask_prefix_on_host(r[0]);
-            clip_chord(kbd_has(r, HID_KEY_C), now);
+            clip_chord(c, now);
             memcpy(clip_prev, r, TAKO_KBD_LEN);
             hk_state = HK_CLIP;                     // swallow until all keys are up
             return true;
@@ -766,6 +837,11 @@ static void handle_report(const evt_t *ev, uint32_t now) {
         uint8_t k[TAKO_KBD_LEN];
         uint8_t n = hid_normalize(ev->data, ev->len, ev->has_report_id, k, sizeof k);
         if (!n) return;
+        if (to_host >= 0) {                         // a new key press stops a type-out,
+            for (int i = 2; i < TAKO_KBD_LEN; i++)   // except V again with Hyper held
+                if (k[i] && !kbd_has(last_kbd, k[i]) &&
+                    !(k[i] == HID_KEY_V && mods_hyper(k[0]))) { typeout_stop("stopped by a key"); break; }
+        }
         note_activity(SRC_KBD, k, now);
 #if TAKO_DEBUG
         if (verbose) log_hex("[kbd] wire ", k, n);
@@ -875,6 +951,7 @@ static void app_loop(void) {
         return_lines_task(now);
         download_task();
         inject_task(now);
+        typeout_task(now);
 
         // Tick: always sent, carrying live/idle. A change is announced at once,
         // so keep-awakes stop the moment you go idle and every host falls to its

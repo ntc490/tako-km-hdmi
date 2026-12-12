@@ -9,7 +9,7 @@
 
 See [`../docs/README.md`](../docs/README.md) for the full description.
 
-Status: **v0.1 built 2026-12-11, not yet tested end to end.** Hyper+C / Hyper+V clipboard sharing over the real hardware (firmware protocol v2 + a minimal tray app); see [README.md](README.md). Skipped the simulator: the hardware link was already proven. Modes, host switching and the keep-awake view are next.
+Status: **v0.1 working on Linux and macOS (2026-12-12).** Hyper+C / Hyper+V clipboard sharing over the real hardware (firmware protocol v2 + a minimal tray app); see [README.md](README.md). Skipped the simulator: the hardware link was already proven. Modes, host switching and the keep-awake view are next.
 
 ---
 
@@ -128,7 +128,7 @@ The reader snoops Hyper, so **the hotkeys need no OS registration at all**: no N
   - **Layout and IME:** the emulator sends US keycodes, so the host must be on a US layout with the IME (fcitx5) off, or the text comes out garbled.
   - **Editors interfere:** auto-indent and auto-close mangle typed code, and a newline in a terminal runs the line.
   - **Slow:** a few hundred characters per second. Cap type-out at ~4 KB.
-  - The reader decompresses the slot and streams characters to the emulator. Since the slot comes from Sumi, the reader learns at upload time whether it's ASCII.
+  - **As built:** the app uploads qualifying text (ASCII, ≤ 4 KB) uncompressed as `HF_TEXT_ASCII`, so the reader types straight from the slot with no decompressor. Anything else is zlib-compressed and can't be typed.
 - **The slot expires** after 1 h, and the app has a "clear slot" button.
 - The popover shows the slot's origin, age and a preview of the first line.
 
@@ -186,7 +186,7 @@ In order of need:
    - Larger payloads for data frames. `TAKO_MAX_PAYLOAD` is 16 today; data frames want ~60.
    - New message types for §6.
    - Old emulators ignore unknown types (already the rule).
-4. **Reader:** *(built 2026-12-11: return-line receivers on interrupts, the slot, Hyper+C/V, paste-chord injection; not yet: type-out fallback, status, app commands)*
+4. **Reader:** *(built 2026-12-11: return-line receivers on interrupts, the slot, Hyper+C/V with repeats, paste-chord injection; 2026-12-12: type-out fallback, for HF_TEXT_ASCII slots, so no inflate in the reader; not yet: status, app commands)*
    - Hyper+C / Hyper+V intercept. Hyper+C passes through when the active host has no app; Hyper+V falls back to typing the slot out (ASCII only, ~4 KB cap).
    - The clipboard slot.
    - Status snapshot.

@@ -20,7 +20,7 @@
 #pragma once
 #include <stdint.h>
 
-#define TAKO_HOST_PROTO_VERSION  1
+#define TAKO_HOST_PROTO_VERSION  2   // 2: HF_TEXT_ASCII, type-out
 #define HM_REPORT_LEN            64
 #define HM_HDR_LEN               4
 #define HM_MAX_PAYLOAD           (HM_REPORT_LEN - HM_HDR_LEN)   // 60
@@ -64,8 +64,14 @@ enum {
 
 // Slot formats
 enum {
-    HF_TEXT_ZLIB = 1,   // UTF-8 text, zlib-compressed by the app
+    HF_TEXT_ZLIB  = 1,  // UTF-8 text, zlib-compressed by the app
+    HF_TEXT_ASCII = 2,  // uncompressed ASCII: 0x20-0x7E, \n, \t (and \r, skipped),
+                        // at most TAKO_TYPEOUT_MAX bytes. The app uses this whenever
+                        // the text qualifies, so the reader can type it out on a
+                        // host without Sumi (Hyper+V there).
 };
+
+#define TAKO_TYPEOUT_MAX     4096u           // longest clip the reader will type
 
 #define TAKO_SLOT_MAX        (64u * 1024u)   // compressed bytes
 #define HM_CHUNK             (HM_MAX_PAYLOAD - 4)   // data bytes per CLIP/SLOT_DATA = 56

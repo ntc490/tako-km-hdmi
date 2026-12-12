@@ -59,7 +59,7 @@ class FakeReader:
         s = self.slot
         if not s:
             return bytes(22)
-        return struct.pack("<IIIBIBI", s["id"], len(s["data"]), s["crc"], proto.TEXT_ZLIB,
+        return struct.pack("<IIIBIBI", s["id"], len(s["data"]), s["crc"], s["fmt"],
                            s["text_len"], s["origin"], 0)
 
     def receive(self, host, report):
@@ -70,7 +70,8 @@ class FakeReader:
             if size > proto.SLOT_MAX:
                 return self.to(host, proto.RESULT, bytes([m.type, proto.TOO_BIG]))
             self.slot = None
-            self.up = dict(host=host, id=id_, size=size, crc=crc, text_len=text_len, data=bytearray())
+            self.up = dict(host=host, id=id_, size=size, crc=crc, fmt=fmt, text_len=text_len,
+                           data=bytearray())
         elif m.type == proto.CLIP_DATA:
             u = self.up
             off = struct.unpack("<I", p[:4])[0]
@@ -80,7 +81,7 @@ class FakeReader:
                 self.up = None
                 ok = zlib.crc32(bytes(u["data"])) == u["crc"]
                 if ok:
-                    self.slot = dict(id=u["id"], data=bytes(u["data"]), crc=u["crc"],
+                    self.slot = dict(id=u["id"], data=bytes(u["data"]), crc=u["crc"], fmt=u["fmt"],
                                      text_len=u["text_len"], origin=host)
                 self.to(host, proto.RESULT, bytes([proto.CLIP_BEGIN, proto.OK if ok else proto.BAD_DATA]))
                 for h in self.links:
@@ -155,7 +156,8 @@ def main():
     text = "héllo from the ThinkPad\n" + "line two " * 500       # several KB, non-ASCII
     current[0] = 0; clip[0] = text
     reader.hyper_c(0)
-    assert reader.slot and zlib.decompress(reader.slot["data"]).decode() == text
+    assert reader.slot and reader.slot["fmt"] == proto.TEXT_ZLIB          # non-ASCII
+    assert zlib.decompress(reader.slot["data"]).decode() == text
     assert apps[1].slot.id == reader.slot["id"] and apps[1].slot.text_len == len(text)
     assert apps[0].slot_preview() == "héllo from the ThinkPad"
     current[0] = 1
@@ -188,6 +190,7 @@ def main():
     # 4. Hyper held, V tapped three times: three pastes, also mid-download.
     current[0] = 0; clip[0] = "tap tap"
     reader.hyper_c(0)
+    assert reader.slot["fmt"] == proto.TEXT_ASCII and reader.slot["data"] == b"tap tap"
     current[0] = 1
     n0 = len(reader.injected)
     held = []                                             # SLOT_DATA held back
@@ -208,6 +211,15 @@ def main():
     apps[1].link.send(proto.inject(proto.MOD_LCTRL, proto.KEY_V))
     assert notes[-1] == (1, "Not pasted", "Tako refused the paste keystroke")
     print("ok  INJECT outside a paste is refused")
+
+    # 6. Which clips the reader could type out.
+    assert proto.typeable("ls -la\n\techo 'hi' | wc -c\r\n")
+    assert not proto.typeable("café") and not proto.typeable("x" * 4097)
+    assert proto.pack_text("plain")[0] == proto.TEXT_ASCII
+    assert proto.pack_text("x" * 5000)[0] == proto.TEXT_ZLIB
+    for s in ("plain", "ünïcode", "y" * 9000):
+        assert proto.unpack_text(*proto.pack_text(s)) == s
+    print("ok  typeable clips go up as plain ASCII, the rest compressed")
     print("all passed")
 
 

@@ -10,8 +10,22 @@ network).
 Copy normally first (Ctrl+C / Cmd+C), then Hyper+C. Tako holds one clip, text
 only, up to 64 KB compressed, in RAM. Password-manager entries are refused.
 Hyper is Ctrl+Alt+Shift+Super; the Tako reader catches the chords itself, so
-nothing needs registering with the OS. On a computer not running Sumi, the
-chords pass through untouched.
+nothing needs registering with the OS. Holding Hyper, each tap of V pastes
+again.
+
+**Computers without Sumi:** Hyper+V makes Tako *type* the clip as keystrokes,
+if it's short ASCII (up to 4 KB of printable characters, newlines and tabs).
+Handy for a login screen, a VM console or a locked-down machine. Limits:
+
+- The computer must be on a US keyboard layout, with any IME (e.g. fcitx5) off.
+- Editors may auto-indent or auto-close what's typed, and in a terminal each
+  newline runs the line.
+- About 250 characters a second; press any key to stop it.
+- Non-ASCII or longer clips can't be typed: Hyper+V there does nothing (the
+  reader's debug console says why).
+
+Hyper+C needs Sumi on the computer you copy from; without it the chord passes
+through untouched, and so does Hyper+V when Tako's clipboard is empty.
 
 The design and the rest of the roadmap: [PLAN.md](PLAN.md).
 

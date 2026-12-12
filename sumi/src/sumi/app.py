@@ -117,17 +117,18 @@ class Sumi(QObject):
             log.exception("reading the clipboard")
             self.notify.emit("Not copied", f"Couldn't read the clipboard: {e}")
             return
-        data = zlib.compress(text.encode("utf-8"), 9)
+        fmt, data = proto.pack_text(text)
         if len(data) > proto.SLOT_MAX:
             self.notify.emit("Not copied", f"Too big for Tako: {len(data) // 1024} KB compressed, "
                              f"limit {proto.SLOT_MAX // 1024} KB")
             return
         id_ = random.getrandbits(32) or 1
         self._upload = (id_, text)
-        self.link.send(proto.clip_begin(id_, data, zlib.crc32(data), len(text)))
+        self.link.send(proto.clip_begin(id_, data, zlib.crc32(data), len(text), fmt))
         self.link.send_many(proto.clip_chunks(data))
         self._upload_timer.start(UPLOAD_TIMEOUT_MS)
-        log.info("uploading %d chars (%d bytes compressed)", len(text), len(data))
+        log.info("uploading %d chars (%d bytes, %s)", len(text), len(data),
+                 "typeable ASCII" if fmt == proto.TEXT_ASCII else "compressed")
 
     def _upload_timeout(self):
         if self._upload:
@@ -196,8 +197,8 @@ class Sumi(QObject):
             self.notify.emit("Not pasted", "Download from Tako was corrupted; try again")
             return
         try:
-            text = zlib.decompress(data).decode("utf-8")
-        except (zlib.error, UnicodeDecodeError):
+            text = proto.unpack_text(f["info"].format, data)
+        except (zlib.error, UnicodeDecodeError, ValueError):
             self.notify.emit("Not pasted", "Tako's clipboard isn't valid text")
             return
         self.cache = {f["id"]: text}
