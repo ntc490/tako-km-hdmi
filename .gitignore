@@ -17,3 +17,4 @@ resume.txt
 
 # Python packaging
 *.egg-info/
+firmware/tests/matrix_sim/sim

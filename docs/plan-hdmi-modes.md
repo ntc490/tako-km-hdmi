@@ -1,6 +1,10 @@
 # Plan: HDMI matrix control and desk modes
 
-Status: plan, nothing built yet (2026-11-27).
+Status: **2a, 2b and 2c built (2026-12-12), not yet run against the matrix.**
+`firmware/reader/matrix.c`; Hyper+H `m`, then `w` / `t` / `m` / `r`. Checked on
+the PC against a fake matrix (`firmware/tests/matrix_sim`): every mode change,
+the relink, a missing echo, and a request while busy. 2d (focus by screen) is
+still to do.
 
 ## Goal
 
@@ -28,11 +32,11 @@ Per-machine facts (a table in the reader, not per mode):
 
 | Machine | Matrix input | Emulator address | Built-in screen counts | Allowed outputs |
 |---|---|---|---|---|
-| MacBook Pro (work) | in? | ? | no (lid closed) | out1, out2 |
-| ThinkPad | in? | ? | **yes** | out1 only |
-| Mac mini | in? | ? | no | out1, out2 |
+| MacBook Pro (work) | in1 | 0 (host 1) | no (lid closed) | out1, out2 |
+| Mac mini | in2 | 1 (host 2) | no | out1, out2 |
+| ThinkPad | in3 | 2 (host 3) | **yes** | out1 only |
 
-Fill in the `?` cells from the real cabling and address straps.
+Host N (Hyper+H N) is on matrix input N; in4 is the spare.
 
 - **ThinkPad:** always counts as on screen, so a mode change never drops it from
   the keep-awake session. Never routed to out2: from the left side of the desk

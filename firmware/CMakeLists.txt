@@ -41,6 +41,7 @@ FetchContent_MakeAvailable(Pico-PIO-USB)
 # --- reader ------------------------------------------------------------------
 add_executable(reader
     reader/reader.c
+    reader/matrix.c
 )
 
 # The SDK's tinyusb_host provides the host stack (usbh.c) but NOT a host-

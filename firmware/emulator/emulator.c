@@ -8,6 +8,7 @@
 //   - MSG_KBD / MSG_MOUSE addressed to me  -> replay to the host (I'm the active one)
 //   - MSG_TICK (broadcast)                 -> learn who's selected + live/idle
 //   - MSG_WAKE addressed to me             -> toggle session membership
+//   - MSG_LEAVE addressed to me            -> leave the session (off screen)
 //   - MSG_HOST to me or broadcast          -> IN report to the Sumi app
 // and relays the Sumi app's OUT reports to the reader on the return line (GP0).
 // While live, NOT selected and in the session, taps Shift to keep this host awake.
@@ -349,6 +350,11 @@ static void handle_frame(uint8_t addr, uint8_t type, const uint8_t *pl, uint8_t 
 
     if (type == TAKO_MSG_WAKE) {
         session_set(!in_session, "Hyper+H w");
+        return;
+    }
+
+    if (type == TAKO_MSG_LEAVE) {                  // desk mode: this host is off screen
+        session_set(false, "on no display");
         return;
     }
 

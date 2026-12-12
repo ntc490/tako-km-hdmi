@@ -7,8 +7,8 @@ fix one of them.
 
 Status: **wired** = soldered; **tested** = verified with a test firmware
 (`tools/rs232_test.c`, `tools/link_test.c`); **planned** = not yet soldered;
-**free** = unassigned. The production reader firmware doesn't use the return
-lines or the matrix port yet.
+**free** = unassigned. The reader firmware uses the return
+lines (Sumi clipboard) and the matrix port (desk modes).
 
 ## Reader Pico
 

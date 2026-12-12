@@ -24,6 +24,8 @@ enum {
                              // live=0: user idle, stop keep-awakes (1-byte form = live)
     TAKO_MSG_WAKE  = 0x11,   // no payload, unicast — toggle whether this host is kept
                              // awake while not selected (emulator stores it in flash)
+    TAKO_MSG_LEAVE = 0x12,   // no payload, unicast — a desk mode left this host on no
+                             // display: leave the keep-awake session
     TAKO_MSG_PING  = 0x20,   // unicast, payload <= TAKO_PING_MAX: link test. The emulator
                              // answers with a PONG on its return line.
     TAKO_MSG_HOST  = 0x30,   // a Sumi message (tako_host_proto.h), first 4+len bytes

@@ -10,8 +10,7 @@
 //   - Sumi link: receive app messages on the return lines (one per emulator),
 //     hold the desk clipboard slot, and catch Hyper+C / Hyper+V
 //
-// HDMI matrix (video) switching is deliberately NOT here — it's slow and driven
-// by its own separate hotkey, decoupled from KM switching. (Future work.)
+//   - HDMI matrix and desk modes (matrix.c): Hyper+H m, then w / t / m / r
 //
 // Toolchain: pico-sdk + TinyUSB (host) + Pico-PIO-USB.
 //   USB host runs on CORE1 (PIO-USB timing is tight); app logic on CORE0.
@@ -42,6 +41,7 @@
 #include "tako_proto.h"
 #include "tako_host_proto.h"
 #include "uart_rx.pio.h"
+#include "matrix.h"
 
 // ---------------------------------------------------------------- config ----
 #define N_HOSTS            4          // computers (3 in use + 1 spare)
@@ -66,7 +66,7 @@
 static const uint ret_pin[4] = { 9, 10, 11, 15 };
 
 #define LED_PIN            25         // off=no USB device / blink=mounted idle / solid=mounted+live
-// (UART0 / GP12-GP13 = debug console when TAKO_DEBUG — see CMakeLists.txt.)
+// UART0 (GP12/GP13) is the HDMI matrix link: matrix.c.
 
 // Boot-capable keyboards AND mice are run in BOOT protocol (see core1_main):
 // fixed 8-bit layouts with no report ID, which is what lets the forwarding path
@@ -83,6 +83,8 @@ static const uint ret_pin[4] = { 9, 10, 11, 15 };
 //   then:  1..N  -> that host        ;  -> last (previous) host
 //          n     -> next host        p  -> previous host in order
 //          w     -> toggle keep-awake for the current host (its emulator stores it)
+//          m     -> desk-mode menu, then: w work, t thinkpad, m mac-mini,
+//                   r re-link the central display (matrix.c)
 //          Esc / anything else / timeout -> cancel
 // The command key may be pressed with or without modifiers held (home-row mods
 // roll), and everything from the prefix through the command is swallowed.
@@ -570,6 +572,14 @@ static void return_lines_task(uint32_t now) {
         }
 }
 
+// ------------------------------------------------------ desk-mode callbacks --
+void tako_mode_switch_host(int host) { switch_to_host(host); }
+
+void tako_mode_leave(int host) {
+    LOG("[mx] host %d is on no display: leaves the session\n", host + 1);
+    bus_send((uint8_t)host, TAKO_MSG_LEAVE, NULL, 0);
+}
+
 // --------------------------------------------------------- hotkey FSM (kbd) --
 // Assumes boot keyboard reports: [mods][reserved][k0..k5]. We request boot
 // protocol at mount (below), so this holds. Trade-off: boot = 6KRO, no NKRO.
@@ -582,6 +592,7 @@ static void return_lines_task(uint32_t now) {
 enum { HK_IDLE, HK_PREFIX_UP, HK_AWAIT_CMD, HK_DRAIN, HK_CLIP };
 static int      hk_state = HK_IDLE;
 static uint32_t hk_deadline = 0;
+static bool     hk_mode_menu = false;       // after Hyper+H m: the next key picks a mode
 
 static bool kbd_has(const uint8_t *r, uint8_t key) {
     for (int i = 2; i < 8; i++) if (r[i] == key) return true;
@@ -622,6 +633,16 @@ static void mask_prefix_on_host(uint8_t mods) {
     bus_send((uint8_t)active_host, TAKO_MSG_KBD, k, sizeof k);   // mask mod up
     static const uint8_t zero[TAKO_KBD_LEN] = {0};
     bus_send((uint8_t)active_host, TAKO_MSG_KBD, zero, sizeof zero);
+}
+
+static void hk_mode_command(uint8_t key) {
+    switch (key) {
+    case HID_KEY_W: matrix_apply_mode(MODE_WORK);     break;
+    case HID_KEY_T: matrix_apply_mode(MODE_THINKPAD); break;
+    case HID_KEY_M: matrix_apply_mode(MODE_MINI);     break;
+    case HID_KEY_R: matrix_relink();                  break;
+    default:        LOG("[hk] mode menu: cancel (key %02X)\n", key); break;
+    }
 }
 
 static void hk_command(uint8_t key) {
@@ -708,11 +729,21 @@ static bool hotkey_consume(const uint8_t *r, uint8_t len, uint32_t now) {
     case HK_AWAIT_CMD:
         if ((int32_t)(now - hk_deadline) >= 0) {    // too slow: give up
             LOG("[hk] timeout\n");
+            hk_mode_menu = false;
             hk_state = HK_IDLE;
             return false;                           // forward this report normally
         }
         if (kbd_no_keys(r)) return true;            // bare modifiers (home-row rolls): wait
-        hk_command(kbd_first_key(r));
+        if (!hk_mode_menu && kbd_first_key(r) == HID_KEY_M) {
+            hk_mode_menu = true;                    // two-key menu: wait for M up, then a key
+            hk_state = HK_PREFIX_UP;
+            hk_deadline = now + HK_TIMEOUT_MS;
+            LOG("[hk] mode menu\n");
+            return true;
+        }
+        if (hk_mode_menu) hk_mode_command(kbd_first_key(r));
+        else              hk_command(kbd_first_key(r));
+        hk_mode_menu = false;
         hk_state = kbd_empty(r) ? HK_IDLE : HK_DRAIN;
         return true;
 
@@ -952,6 +983,7 @@ static void app_loop(void) {
         download_task();
         inject_task(now);
         typeout_task(now);
+        matrix_task(now);
 
         // Tick: always sent, carrying live/idle. A change is announced at once,
         // so keep-awakes stop the moment you go idle and every host falls to its
@@ -963,8 +995,11 @@ static void app_loop(void) {
             send_tick();
             last_tick_ms = now;
         }
-        // off = nothing enumerated on the host port; blink = mounted+idle; solid = mounted+live
-        gpio_put(LED_PIN, (mounted_count > 0) && (live || ((now / 300) & 1)));
+        // off = nothing enumerated on the host port; blink = mounted+idle; solid = mounted+live.
+        // A mode change or relink plays its result over that: 3 short = ok, 2 long = error.
+        bool led;
+        if (!matrix_led(now, &led)) led = (mounted_count > 0) && (live || ((now / 300) & 1));
+        gpio_put(LED_PIN, led);
 
         sleep_us(200);
     }
@@ -1112,6 +1147,7 @@ int main(void) {
     uart_set_fifo_enabled(BUS_UART, true);
 
     return_lines_init();                                      // after the debug console (PIO1)
+    matrix_init();                                            // UART0: HDMI matrix
 
     queue_init(&evt_q, sizeof(evt_t), 64);
 
