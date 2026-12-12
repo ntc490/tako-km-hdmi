@@ -10,7 +10,7 @@ import struct
 import zlib
 from dataclasses import dataclass
 
-PROTO_VERSION = 2
+PROTO_VERSION = 3                           # 3: desk modes
 REPORT_LEN = 64
 HDR_LEN = 4
 MAX_PAYLOAD = REPORT_LEN - HDR_LEN          # 60
@@ -20,14 +20,24 @@ SLOT_MAX = 64 * 1024                        # compressed bytes the reader holds
 # app -> reader
 HELLO, CLIP_BEGIN, CLIP_DATA, CLIP_FETCH, CLIP_CLEAR, INJECT, ECHO = (
     0x01, 0x10, 0x11, 0x12, 0x13, 0x14, 0x7F)
+GET_DESK, APPLY_MODE, RELINK = 0x20, 0x21, 0x22
 # reader -> app
-HELLO_ACK, CLIP_REQUEST, PASTE_REQUEST, SLOT, SLOT_DATA, RESULT = (
-    0x81, 0x82, 0x83, 0x84, 0x85, 0x86)
+HELLO_ACK, CLIP_REQUEST, PASTE_REQUEST, SLOT, SLOT_DATA, RESULT, DESK = (
+    0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87)
 
 # RESULT codes
-OK, TOO_BIG, BAD_DATA, NO_SLOT, REFUSED = range(5)
+OK, TOO_BIG, BAD_DATA, NO_SLOT, REFUSED, BUSY = range(6)
 RESULT_TEXT = {OK: "ok", TOO_BIG: "too big", BAD_DATA: "transfer failed",
-               NO_SLOT: "slot empty or replaced", REFUSED: "refused"}
+               NO_SLOT: "slot empty or replaced", REFUSED: "refused",
+               BUSY: "the matrix is busy with another change"}
+
+# Desk modes (firmware/reader/matrix.c). Host N is on matrix input N; in4 is the spare.
+MODES = ["work", "thinkpad", "mac-mini"]
+MODE_LABELS = ["Work", "ThinkPad", "Mac mini"]
+MODE_CUSTOM, MODE_UNKNOWN = -1, -2
+SPARE_INPUT = 4
+JOB_NONE, JOB_MODE, JOB_RELINK = 0, 1, 2
+LAST_NONE, LAST_OK, LAST_ERROR = 0, 1, 2
 
 # Slot formats. TEXT_ASCII is uploaded uncompressed whenever the text qualifies,
 # so the reader can type it out on a computer without Sumi.
@@ -100,6 +110,36 @@ class SlotInfo:
     @property
     def empty(self) -> bool:
         return self.size == 0
+
+
+def _i8(b: int) -> int:
+    return b - 256 if b > 127 else b
+
+
+@dataclass
+class Desk:
+    mode: int           # index into MODES, or MODE_CUSTOM / MODE_UNKNOWN
+    out_in: tuple       # input on out1 (central), out2 (secondary); 0 = unknown
+    job: int            # JOB_*
+    job_mode: int       # index into MODES while job == JOB_MODE
+    last: int           # LAST_*: result of the last mode change or relink
+    answering: bool     # the matrix answered its last query
+    active_host: int    # host index with the keyboard and mouse
+
+    @classmethod
+    def parse(cls, p: bytes) -> "Desk":
+        p = p.ljust(8, b"\0")
+        return cls(_i8(p[0]), (p[1], p[2]), p[3], _i8(p[4]), p[5], bool(p[6]), p[7])
+
+    @property
+    def mode_name(self) -> str:
+        if 0 <= self.mode < len(MODES):
+            return MODES[self.mode]
+        return "custom" if self.mode == MODE_CUSTOM else "unknown"
+
+
+def apply_mode(mode: int) -> bytes:
+    return encode(APPLY_MODE, bytes([mode]))
 
 
 def hello(os_code: str) -> bytes:

@@ -42,6 +42,8 @@ void sim_tx(const char *s) {
 }
 void tako_mode_switch_host(int h) { switched = h; }
 void tako_mode_leave(int h) { left[h] = 1; }
+static int desk_events;
+void tako_desk_changed(void) { desk_events++; }
 
 static void run(uint32_t ms) {
     for (uint32_t end = sim_now + ms; sim_now < end; sim_now++) {
@@ -90,6 +92,15 @@ int main(void) {
     set_state(1, 2, "2322"); matrix_apply_mode(1);
     printf("%s busy rejects a second request\n", !matrix_apply_mode(0) ? "ok  " : "FAIL");
     run(8000);
+    // status: a mode change reports start and end, with the result
+    set_state(1, 2, "2322"); desk_events = 0; matrix_apply_mode(1);
+    matrix_status_t st; matrix_status(&st);
+    int during = st.job == 1 && st.job_mode == 1;
+    run(8000); matrix_status(&st);
+    int after = st.job == 0 && st.mode == 1 && st.last_result == 1 && st.answering && st.out_in[0] == 3;
+    printf("%s status: busy during (%d), thinkpad + ok after (%d), %d change events\n",
+           during && after && desk_events >= 2 ? "ok  " : "FAIL", during, after, desk_events);
+    if (!(during && after && desk_events >= 2)) fails++;
     printf(fails ? "%d FAILED\n" : "all passed\n", fails);
     return fails != 0;
 }

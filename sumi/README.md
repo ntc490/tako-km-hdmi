@@ -1,7 +1,7 @@
 # Sumi (墨)
 
-A tray app for every computer on [Tako](../README.md). Version 0.1 does one
-thing: a clipboard shared across the desk, over Tako's own USB link (no
+A tray app for every computer on [Tako](../README.md). It shares a clipboard
+across the desk and shows and sets the desk mode, over Tako's own USB link (no
 network).
 
 - **Hyper+C** on any computer: copy what's on its clipboard into Tako.
@@ -26,6 +26,14 @@ Handy for a login screen, a VM console or a locked-down machine. Limits:
 
 Hyper+C needs Sumi on the computer you copy from; without it the chord passes
 through untouched, and so does Hyper+V when Tako's clipboard is empty.
+
+**Desk modes:** the tray menu shows the current mode (work, ThinkPad, Mac mini,
+or *custom* if the matrix's front panel or remote changed it) and what's on the
+central and secondary monitors. Its mode buttons do the same as Hyper+H m w / t
+/ m, and "Re-link the central display" the same as Hyper+H m r. Every
+computer's menu follows changes, whichever computer or hotkey made them. The
+reader does all the matrix work; a failed change shows a notification. Name the
+hosts in the config (below) so the menu says "work MacBook", not "host 1".
 
 The design and the rest of the roadmap: [PLAN.md](PLAN.md).
 
@@ -54,8 +62,9 @@ python3 -m venv .venv
 
 ```toml
 [hosts]                    # names for Tako's host numbers (Hyper+H 1..4)
-1 = "ThinkPad"
-2 = "Work MacBook"
+1 = "work MacBook"
+2 = "Mac mini"
+3 = "ThinkPad"
 
 [paste]                    # Linux: focused app id -> paste chord
 "org.kde.konsole" = "ctrl+shift+v"

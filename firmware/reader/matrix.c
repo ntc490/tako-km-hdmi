@@ -102,6 +102,8 @@ static bool     step_started, step_got_line;
 static uint32_t step_deadline, step_last_line, job_t0;
 static int      job_mode = -1;              // MODE_* for a mode job, -1 otherwise
 static bool     job_is_boot;
+static uint8_t  last_result;                // 0 none, 1 ok, 2 error
+static bool     answering;                  // last query got a reply
 static uint8_t  relink_back;                // input to route back to out1
 
 static void add_step(uint8_t kind, const char *cmd, uint32_t ms) {
@@ -157,19 +159,32 @@ static void job_end(bool ok, const char *why, uint32_t now) {
     if (ok) LOG("[mx] %s done in %lu ms\n", job_mode >= 0 ? modes[job_mode].name :
                 job_is_boot ? "startup" : "relink", (unsigned long)(now - job_t0));
     else    LOG("[mx] FAILED: %s\n", why);
+    if (!job_is_boot) last_result = ok ? 1 : 2;
     cur = -1;
     job_mode = -1;
     job_is_boot = false;
+    tako_desk_changed();
 }
 
 static bool job_start(uint32_t now) {
     cur = 0;
     step_started = false;
     job_t0 = now;
+    if (!job_is_boot) tako_desk_changed();
     return true;
 }
 
 static bool busy(void) { return cur >= 0; }
+
+void matrix_status(matrix_status_t *st) {
+    st->mode = (int8_t)matrix_current_mode();
+    st->out_in[0] = route[1];
+    st->out_in[1] = route[2];
+    st->job = (cur < 0 || job_is_boot) ? 0 : (job_mode >= 0 ? 1 : 2);
+    st->job_mode = (int8_t)job_mode;
+    st->last_result = last_result;
+    st->answering = answering;
+}
 
 bool matrix_apply_mode(int mode) {
     if (mode < 0 || mode >= MODE_COUNT) return false;
@@ -249,7 +264,10 @@ static void note_line(const char *line) {
 static void handle_line(const char *line, uint32_t now) {
     if (!*line) return;
     LOG("[mx] < %s\n", line);
+    int8_t r1 = route[1], r2 = route[2];
     note_line(line);
+    answering = true;
+    if (cur < 0 && (route[1] != r1 || route[2] != r2)) tako_desk_changed();  // front panel, remote
     if (cur < 0 || !step_started) return;
     step_t *s = &steps[cur];
     step_got_line = true;
@@ -329,6 +347,7 @@ void matrix_task(uint32_t now) {
                     matrix_mode_name(matrix_current_mode()));
             cur++; step_started = false;
         } else if (!step_got_line && (int32_t)(now - step_deadline) >= 0) {
+            answering = false;
             job_end(false, "matrix not answering (cable, power, MAX3232?)", now);
         }
         break;

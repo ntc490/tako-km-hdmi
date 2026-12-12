@@ -9,7 +9,7 @@
 
 See [`../docs/README.md`](../docs/README.md) for the full description.
 
-Status: **v0.1 working on Linux and macOS (2026-12-12).** Hyper+C / Hyper+V clipboard sharing over the real hardware (firmware protocol v2 + a minimal tray app); see [README.md](README.md). Skipped the simulator: the hardware link was already proven. Modes, host switching and the keep-awake view are next.
+Status: **v0.1 working on Linux and macOS (2026-12-12).** Hyper+C / Hyper+V clipboard sharing over the real hardware (firmware protocol v2 + a minimal tray app); see [README.md](README.md). Skipped the simulator: the hardware link was already proven. Desk modes in the tray (§4.2) added the same day (protocol v3). Host switching and the keep-awake view are next.
 
 ---
 
@@ -133,6 +133,8 @@ The reader snoops Hyper, so **the hotkeys need no OS registration at all**: no N
 - The popover shows the slot's origin, age and a preview of the first line.
 
 ### 4.2 Monitor mode control
+
+*Built (protocol v3): `GET_DESK`, `APPLY_MODE`, `RELINK`; the reader sends `DESK` to every app whenever the state changes.*
 
 The reader owns the mode logic: the burst ordering, no-op avoidance, EDID-first, and no input left on both outputs. The app only **requests** things and **displays** state; it never sends matrix commands itself.
 

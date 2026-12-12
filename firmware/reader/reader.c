@@ -208,6 +208,7 @@ static void send_tick(void) {
 }
 
 static int last_host = 0;                  // for ";" (toggle back)
+static bool desk_dirty;                    // active host changed: send HM_DESK
 
 static void switch_to_host(int k) {
     if (k < 0 || k >= N_HOSTS || k == active_host) return;
@@ -222,6 +223,7 @@ static void switch_to_host(int k) {
     last_host = active_host;
     active_host = k;
     send_tick();   // tell emulators who's selected now — don't wait for the periodic tick
+    desk_dirty = true;                       // and the apps (send_desk is defined later)
     // KM only. HDMI matrix routing is a separate, user-driven hotkey (future).
 }
 
@@ -297,6 +299,8 @@ static void host_send(uint8_t addr, uint8_t type, uint8_t seq, const uint8_t *pl
     if (len) memcpy(&m[HM_HDR_LEN], pl, len);
     bus_send(addr, TAKO_MSG_HOST, m, (uint8_t)(HM_HDR_LEN + len));
 }
+
+static void send_desk(uint8_t addr);           // desk-mode section, below
 
 static void host_result(int host, uint8_t seq, uint8_t req, uint8_t code) {
     uint8_t p[2] = { req, code };
@@ -456,8 +460,21 @@ static void host_msg(int host, const uint8_t *m, uint8_t len, uint32_t now) {
         uint8_t ack[3] = { TAKO_HOST_PROTO_VERSION, (uint8_t)host, N_HOSTS };
         host_send((uint8_t)host, HM_HELLO_ACK, seq, ack, sizeof ack);
         send_slot((uint8_t)host, now);
+        send_desk((uint8_t)host);
         break;
     }
+    case HM_GET_DESK:
+        send_desk((uint8_t)host);
+        break;
+    case HM_APPLY_MODE:
+        if (n < 1 || p[0] >= MODE_COUNT) return;
+        LOG("[sumi] host %d asks for mode %s\n", host + 1, matrix_mode_name(p[0]));
+        host_result(host, seq, type, matrix_apply_mode(p[0]) ? HR_OK : HR_BUSY);
+        break;
+    case HM_RELINK:
+        LOG("[sumi] host %d asks for a relink\n", host + 1);
+        host_result(host, seq, type, matrix_relink() ? HR_OK : HR_BUSY);
+        break;
     case HM_CLIP_BEGIN: {
         if (n < 17) return;
         uint32_t size = hm_get32(&p[4]);
@@ -574,6 +591,18 @@ static void return_lines_task(uint32_t now) {
 
 // ------------------------------------------------------ desk-mode callbacks --
 void tako_mode_switch_host(int host) { switch_to_host(host); }
+
+// Desk state for the apps (HM_DESK). Sent to every app when it changes, and
+// to one app when it says HELLO or asks.
+static void send_desk(uint8_t addr) {
+    matrix_status_t st;
+    matrix_status(&st);
+    uint8_t p[8] = { (uint8_t)st.mode, (uint8_t)st.out_in[0], (uint8_t)st.out_in[1], st.job,
+                     (uint8_t)st.job_mode, st.last_result, st.answering, (uint8_t)active_host };
+    host_send(addr, HM_DESK, 0, p, sizeof p);
+}
+
+void tako_desk_changed(void) { send_desk(TAKO_ADDR_BROADCAST); }
 
 void tako_mode_leave(int host) {
     LOG("[mx] host %d is on no display: leaves the session\n", host + 1);
@@ -984,6 +1013,7 @@ static void app_loop(void) {
         inject_task(now);
         typeout_task(now);
         matrix_task(now);
+        if (desk_dirty) { desk_dirty = false; tako_desk_changed(); }
 
         // Tick: always sent, carrying live/idle. A change is announced at once,
         // so keep-awakes stop the moment you go idle and every host falls to its

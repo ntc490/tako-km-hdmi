@@ -14,9 +14,21 @@ bool matrix_relink(void);                   // re-link the central display (out1
 int  matrix_current_mode(void);             // from the last known routing
 const char *matrix_mode_name(int mode);
 
+typedef struct {
+    int8_t  mode;          // MODE_*, or MODE_CUSTOM / MODE_UNKNOWN
+    int8_t  out_in[2];     // input on out1 / out2, 0 = unknown
+    uint8_t job;           // 0 none, 1 mode change, 2 relink
+    int8_t  job_mode;      // MODE_* while job == 1
+    uint8_t last_result;   // 0 none yet, 1 ok, 2 error
+    bool    answering;     // the matrix replied to the last query
+} matrix_status_t;
+
+void matrix_status(matrix_status_t *st);
+
 // LED feedback after a mode change or relink: true while a pattern is playing.
 bool matrix_led(uint32_t now, bool *on);
 
 // Implemented by reader.c: the KM side of a mode change.
 void tako_mode_switch_host(int host);       // move keyboard and mouse
 void tako_mode_leave(int host);             // host is on no display: leave the session
+void tako_desk_changed(void);               // status changed: tell the apps

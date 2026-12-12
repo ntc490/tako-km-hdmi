@@ -20,7 +20,7 @@
 #pragma once
 #include <stdint.h>
 
-#define TAKO_HOST_PROTO_VERSION  2   // 2: HF_TEXT_ASCII, type-out
+#define TAKO_HOST_PROTO_VERSION  3   // 2: HF_TEXT_ASCII, type-out. 3: desk modes
 #define HM_REPORT_LEN            64
 #define HM_HDR_LEN               4
 #define HM_MAX_PAYLOAD           (HM_REPORT_LEN - HM_HDR_LEN)   // 60
@@ -39,6 +39,10 @@ enum {
                             //   the host the reader just sent PASTE_REQUEST to,
                             //   within a few seconds, and only paste chords:
                             //   Cmd/Ctrl/Ctrl+Shift+V, Ctrl+Y (Emacs), Shift+Insert.
+    HM_GET_DESK    = 0x20,  // -> DESK
+    HM_APPLY_MODE  = 0x21,  // [mode] 0 work, 1 thinkpad, 2 mac-mini -> RESULT (accepted
+                            //   or busy) now; DESK to every app as it starts and ends
+    HM_RELINK      = 0x22,  // re-link the central display; same replies as APPLY_MODE
     HM_ECHO        = 0x7F,  // answered by the emulator itself, unchanged
 };
 
@@ -51,6 +55,10 @@ enum {
                               // [origin u8][age_s u32]  size 0 = empty
     HM_SLOT_DATA     = 0x85,  // [offset u32][bytes...] download chunk
     HM_RESULT        = 0x86,  // [request type][code] reply to the request with that seq
+    HM_DESK          = 0x87,  // desk state, to every app whenever it changes:
+                              // [mode i8: 0-2, -1 custom, -2 unknown][out1 input][out2 input]
+                              // [job: 0 none, 1 mode, 2 relink][job mode i8][last result:
+                              // 0 none, 1 ok, 2 error][matrix answering][active host]
 };
 
 // HM_RESULT codes
@@ -60,6 +68,7 @@ enum {
     HR_BAD_DATA  = 2,   // offset gap, or CRC mismatch at the end
     HR_NO_SLOT   = 3,   // fetch: the slot is empty or holds a different id
     HR_REFUSED   = 4,   // INJECT without a pending paste, or not a paste chord
+    HR_BUSY      = 5,   // a mode change or relink is already running
 };
 
 // Slot formats

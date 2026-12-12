@@ -97,6 +97,15 @@ class FakeReader:
             self.slot = None
             for h in self.links:
                 self.to(h, proto.SLOT, self.slot_payload())
+        elif m.type in (proto.APPLY_MODE, proto.RELINK):
+            if self.desk["job"]:
+                return self.to(host, proto.RESULT, bytes([m.type, proto.BUSY]), m.seq)
+            self.to(host, proto.RESULT, bytes([m.type, proto.OK]), m.seq)
+            self.desk.update(job=proto.JOB_MODE if m.type == proto.APPLY_MODE else proto.JOB_RELINK,
+                             job_mode=p[0] if m.type == proto.APPLY_MODE else -1)
+            self.desk_broadcast()
+        elif m.type == proto.GET_DESK:
+            self.to(host, proto.DESK, self.desk_payload())
         elif m.type == proto.INJECT:
             chord = (p[0], p[1])
             if host != self.paste_host or not self.credits or chord not in PASTE_CHORDS:
@@ -107,6 +116,31 @@ class FakeReader:
     def hello(self, host):
         self.to(host, proto.HELLO_ACK, bytes([proto.PROTO_VERSION, host, 4]))
         self.to(host, proto.SLOT, self.slot_payload())
+        self.to(host, proto.DESK, self.desk_payload())
+
+    # Desk modes: a model of matrix.c's job and status (routing table per mode).
+    ROUTES = {0: (1, 2), 1: (3, 2), 2: (2, 1)}
+    desk = dict(mode=0, out=(1, 2), job=0, job_mode=-1, last=0, answering=1, active=0)
+    matrix_ok = True
+
+    def desk_payload(self):
+        d = self.desk
+        return bytes([d["mode"] & 0xFF, *d["out"], d["job"], d["job_mode"] & 0xFF,
+                      d["last"], d["answering"], d["active"]])
+
+    def desk_broadcast(self):
+        for h in self.links:
+            self.to(h, proto.DESK, self.desk_payload())
+
+    def desk_finish(self):
+        """The matrix job ends (matrix_task reaching the end of its steps)."""
+        d = self.desk
+        if self.matrix_ok and d["job"] == proto.JOB_MODE:
+            d.update(mode=d["job_mode"], out=self.ROUTES[d["job_mode"]],
+                     active=(0, 2, 1)[d["job_mode"]])
+        d.update(job=0, job_mode=-1, last=proto.LAST_OK if self.matrix_ok else proto.LAST_ERROR,
+                 answering=int(self.matrix_ok))
+        self.desk_broadcast()
 
     def hyper_c(self, host):
         self.to(host, proto.CLIP_REQUEST)
@@ -220,6 +254,27 @@ def main():
     for s in ("plain", "ünïcode", "y" * 9000):
         assert proto.unpack_text(*proto.pack_text(s)) == s
     print("ok  typeable clips go up as plain ASCII, the rest compressed")
+
+    # 7. Desk modes: every app sees the mode change start and end.
+    assert apps[0].desk.mode == 0 and apps[1].desk.mode_name == "work"
+    assert apps[1].input_name(apps[1].desk.out_in[0]) == "ThinkPad"  # config names host 1
+    assert apps[1].input_name(2) == "host 2" and "spare" in apps[1].input_name(4)
+    apps[1].apply_mode(1)                                 # thinkpad, from host 2's tray
+    assert all(a.desk.job == proto.JOB_MODE and a.desk.job_mode == 1 for a in apps.values())
+    n_notes = len(notes)
+    apps[0].apply_mode(2)                                 # while busy: refused
+    assert notes[-1] == (0, "Desk", "Not changed: the matrix is busy with another change")
+    reader.desk_finish()
+    assert all(a.desk.mode_name == "thinkpad" and a.desk.out_in == (3, 2) and not a.desk.job
+               for a in apps.values())
+    assert len(notes) == n_notes + 1                      # success is quiet
+    reader.matrix_ok = False
+    apps[0].relink()
+    reader.desk_finish()
+    assert notes[-2:] == [(0, "Desk", "Relink failed: the matrix isn't answering"),
+                          (1, "Desk", "Relink failed: the matrix isn't answering")], notes[-2:]
+    assert proto.Desk.parse(bytes([0xFF, 4, 2, 0, 0xFF, 1, 1, 0])).mode_name == "custom"
+    print("ok  desk modes: change seen by every app, busy refused, failure reported")
     print("all passed")
 
 

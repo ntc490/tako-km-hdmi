@@ -41,6 +41,8 @@ class Sumi(QObject):
         self._fetch = None              # {"id", "buf", "got", "info"}
         self._fetch_timer = QTimer(self, singleShot=True, timeout=self._fetch_timeout)
         self._upload_timer = QTimer(self, singleShot=True, timeout=self._upload_timeout)
+        self.desk = None                # proto.Desk, from the reader
+        self._desk_request = False      # this app asked for the running change
         link.message.connect(self.on_message)
         link.connected.connect(self.on_connected)
 
@@ -63,11 +65,45 @@ class Sumi(QObject):
     def clear_slot(self) -> None:
         self.link.send(proto.encode(proto.CLIP_CLEAR))
 
+    # ---- desk modes ---------------------------------------------------------
+    def input_name(self, inp: int) -> str:
+        """What's on a matrix input: host N is on input N."""
+        if inp == 0:
+            return "?"
+        if inp == proto.SPARE_INPUT:
+            return "spare input (blank)"
+        return self.host_name(inp - 1)
+
+    def apply_mode(self, mode: int) -> None:
+        log.info("asking for %s mode", proto.MODES[mode])
+        self._desk_request = True
+        self.link.send(proto.apply_mode(mode))
+
+    def relink(self) -> None:
+        log.info("asking for a relink of the central display")
+        self._desk_request = True
+        self.link.send(proto.encode(proto.RELINK))
+
+    def _on_desk(self, m):
+        new = proto.Desk.parse(m.payload)
+        old, self.desk = self.desk, new
+        if old and old.job and not new.job:                 # a change just finished
+            what = proto.MODES[old.job_mode] + " mode" if old.job == proto.JOB_MODE else "relink"
+            if new.last == proto.LAST_ERROR:
+                why = "" if new.answering else ": the matrix isn't answering"
+                self.notify.emit("Desk", f"{what.capitalize()} failed{why}")
+            elif self._desk_request:
+                log.info("%s done: desk is in %s mode", what, new.mode_name)
+            self._desk_request = False
+        if new != old:
+            self.changed.emit()
+
     # ---- link events --------------------------------------------------------
     def on_connected(self, up: bool) -> None:
         self.connected = up
         if not up:
             self.host = None
+            self.desk = None
             self._fetch = self._upload = None
         self.changed.emit()
 
@@ -79,6 +115,7 @@ class Sumi(QObject):
             proto.PASTE_REQUEST: self._on_paste_request,
             proto.SLOT_DATA: self._on_slot_data,
             proto.RESULT: self._on_result,
+            proto.DESK: self._on_desk,
         }.get(m.type)
         if handler:
             handler(m)
@@ -152,6 +189,9 @@ class Sumi(QObject):
             self._fetch = None
             self._fetch_timer.stop()
             self.notify.emit("Not pasted", f"Tako: {proto.RESULT_TEXT.get(code, code)}")
+        elif req in (proto.APPLY_MODE, proto.RELINK) and code != proto.OK:
+            self._desk_request = False
+            self.notify.emit("Desk", f"Not changed: {proto.RESULT_TEXT.get(code, code)}")
         elif req == proto.INJECT and code != proto.OK:
             self.notify.emit("Not pasted", "Tako refused the paste keystroke")
 

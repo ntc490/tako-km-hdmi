@@ -6,6 +6,8 @@ from PySide6.QtCore import QPointF, Qt
 from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
+from . import proto
+
 
 def _icon(connected: bool, has_slot: bool) -> QIcon:
     """An ink drop: grey when Tako isn't reachable, with a dot when the slot holds text."""
@@ -44,6 +46,20 @@ class Tray:
         quit_ = QAction("Quit Sumi", triggered=QApplication.quit)
         for a in (self.status, self.slot, self.preview):
             self.menu.addAction(a)
+        # Desk: the current mode and screens, and buttons to change them.
+        self.menu.addSeparator()
+        self.desk = QAction(enabled=False)
+        self.screens = QAction(enabled=False)
+        self.menu.addAction(self.desk)
+        self.menu.addAction(self.screens)
+        self.modes = []
+        for i in range(len(proto.MODES)):
+            a = QAction(f"{proto.MODE_LABELS[i]} mode", checkable=True)
+            a.triggered.connect(lambda _=False, i=i: sumi.apply_mode(i))
+            self.menu.addAction(a)
+            self.modes.append(a)
+        self.relink = QAction("Re-link the central display", triggered=sumi.relink)
+        self.menu.addAction(self.relink)
         self.menu.addSeparator()
         self.menu.addAction(self.clear)
         self.menu.addAction(quit_)
@@ -79,5 +95,29 @@ class Tray:
         self.preview.setText(f"“{preview}”" if preview else "")
         self.preview.setVisible(bool(preview))
         self.clear.setEnabled(bool(slot) and s.connected)
+        self._refresh_desk()
         self.icon.setIcon(_icon(s.connected and s.host is not None, bool(slot)))
         self.icon.setToolTip(f"Sumi — {status}")
+
+    def _refresh_desk(self):
+        s, d = self.sumi, self.sumi.desk
+        ready = bool(d) and s.connected
+        if not ready:
+            self.desk.setText("Desk: unknown (no word from the reader)")
+        elif d.job == proto.JOB_MODE:
+            self.desk.setText(f"Desk: switching to {proto.MODES[d.job_mode]}…")
+        elif d.job == proto.JOB_RELINK:
+            self.desk.setText("Desk: re-linking the central display…")
+        elif not d.answering:
+            self.desk.setText("Desk: the matrix isn't answering")
+        else:
+            self.desk.setText(f"Desk: {d.mode_name} mode")
+        known = ready and d.out_in[0] and d.out_in[1]
+        self.screens.setText(f"Central: {s.input_name(d.out_in[0])} · "
+                             f"secondary: {s.input_name(d.out_in[1])}" if known else "")
+        self.screens.setVisible(bool(known))
+        idle = ready and not d.job
+        for i, a in enumerate(self.modes):
+            a.setChecked(ready and d.mode == i)
+            a.setEnabled(idle)
+        self.relink.setEnabled(idle)
