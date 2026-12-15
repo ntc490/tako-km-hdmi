@@ -6,7 +6,11 @@ hardware: emulator `TAKO_MSG_STATUS`, reader `HM_HOSTS` / `HM_SET_AWAKE`
 "left unexpectedly" notification and the overrides (C). **§5 lock time and
 §7 audio built the same day** (host protocol v5), not yet on hardware; the
 mute is RAM only (back on after a reader power cycle) to avoid a flash write
-stalling the USB host. Everything else is design only.
+stalling the USB host. **§2 pedometer built 2026-12-15** (host protocol v6):
+reader counts, `HM_STATS` / `HM_HISTORY` through each emulator's existing
+relay (no emulator change), Sumi history in SQLite and a tray line. Not yet
+built: the charts window and break reminders. Everything else is design
+only.
 
 ## Priority (2026-12-12)
 
@@ -16,7 +20,7 @@ stalling the USB host. Everything else is design only.
 | 1 | Lock time per computer | §5 | Sumi, reader, emulator |
 | 2 | Left-click popover in Sumi | §6 | Sumi |
 | 3 | Audio feedback | §7 | reader + a piezo |
-| 4 | Keyboard pedometer | §2 | reader, Sumi |
+| — | Keyboard pedometer | §2 | built, testing |
 | 5 | Programmable desk layout + auto-discovery | §3 | Sumi, reader |
 | 6 | Lock all | §4 | Sumi, reader, emulator |
 | — | Everything else | §8 | |

@@ -50,6 +50,14 @@ settings on macOS, or from `lock_minutes` in the config. Computers without Sumi
 are assumed to lock after 5 minutes. The keep-awake lines show the value in use.
 Check what Sumi detects with `python -m sumi.locktime`.
 
+**Pedometer:** the Tako reader counts key presses and mouse clicks for every
+computer (counts only, never which keys) and keeps the last 24 hours. Sumi
+fetches them once a minute and keeps the history in
+`~/.local/share/sumi/pedometer.db` (macOS: `~/Library/Application Support/Sumi`).
+The menu shows today's keys, clicks and active time, with a breakdown by
+computer; `python -m sumi.pedometer` prints the last 7 days. Each Sumi records
+the whole desk, so any computer that was running Sumi has the full picture.
+
 **Sound:** "Sound on Tako" in the menu turns the reader's beeps on and off, the
 same as Hyper+H s.
 

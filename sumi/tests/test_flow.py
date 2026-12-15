@@ -15,6 +15,8 @@ import time
 import zlib
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+import tempfile                                                 # noqa: E402
+os.environ["SUMI_DATA_DIR"] = tempfile.mkdtemp(prefix="sumi-test-")   # pedometer db
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from PySide6.QtCore import QObject, Signal                      # noqa: E402
@@ -104,6 +106,22 @@ class FakeReader:
             self.desk.update(job=proto.JOB_MODE if m.type == proto.APPLY_MODE else proto.JOB_RELINK,
                              job_mode=p[0] if m.type == proto.APPLY_MODE else -1)
             self.desk_broadcast()
+        elif m.type == proto.GET_STATS:
+            for first in (0, 2):
+                body = struct.pack("<IIIBB", self.boot, self.minute, self.minute * 60 + 30, first, 2)
+                for h in (first, first + 1):
+                    k = sum(v[0] for (mm, hh), v in self.counts.items() if hh == h)
+                    body += struct.pack("<IIII", k, 0, 0, 0)
+                self.to(host, proto.STATS, body)
+        elif m.type == proto.GET_HISTORY:
+            start = struct.unpack("<I", p[:4])[0]
+            rows = sorted((mm, hh, v) for (mm, hh), v in self.counts.items() if mm >= start)
+            for i in range(0, max(len(rows), 1), 6):
+                part = rows[i:i + 6]
+                done = proto.HIST_DONE if i + 6 >= len(rows) else 0
+                body = struct.pack("<IBB", self.boot, done, len(part))
+                body += b"".join(struct.pack("<IBHH", mm, hh, *v) for mm, hh, v in part)
+                self.to(host, proto.HISTORY, body)
         elif m.type == proto.GET_DESK:
             self.to(host, proto.DESK, self.desk_payload())
         elif m.type == proto.INJECT:
@@ -122,6 +140,8 @@ class FakeReader:
     ROUTES = {0: (1, 2), 1: (3, 2), 2: (2, 1)}
     desk = dict(mode=0, out=(1, 2), job=0, job_mode=-1, last=0, answering=1, active=0)
     matrix_ok = True
+    boot, minute = 0xB007, 0
+    counts = {}                     # (minute, host) -> (keys, clicks)
 
     def desk_payload(self):
         d = self.desk
@@ -360,6 +380,31 @@ def main():
     assert locktime.mac_parse("600\n", "120\n", "", "screenLock delay is immediate") == 120
     assert locktime.detect({"keep_awake": {"lock_minutes": 15}}) == (900, "Sumi config")
     print("ok  lock time detection: hypridle, swayidle, macOS, config")
+
+    # 11. Pedometer: history pulled once a minute, stored with wall times,
+    #     the in-progress minute refreshed, today's line in the tray.
+    apps[1].link.send = FakeLink.send.__get__(apps[1].link)      # undo the capture above
+    reader.minute = 3
+    reader.counts = {(1, 0): (40, 2), (2, 0): (10, 0), (2, 1): (5, 1), (3, 2): (7, 0)}
+    apps[1].poll_stats()
+    day = apps[1].today()
+    assert day["keys"] == 62 and day["clicks"] == 3 and day["active_min"] == 3, day
+    assert day["hosts"] == {0: (50, 2), 1: (5, 1), 2: (7, 0)}, day["hosts"]
+    reader.counts[(3, 2)] = (20, 0)                           # minute 3 kept going
+    reader.counts[(4, 0)] = (1, 0)
+    reader.minute = 4
+    apps[1].poll_stats()
+    day = apps[1].today()
+    assert day["keys"] == 76 and day["active_min"] == 4, day   # minute 3 replaced, not added
+    reader.counts = {(0, 1): (9, 0)}                          # the reader rebooted
+    reader.boot, reader.minute = 0xB008, 0
+    apps[1].poll_stats()
+    assert apps[1].today()["keys"] == 85
+    t.refresh()
+    assert t.today.text() == "Today: 85 keys · 3 clicks · 0 h 05 m active", t.today.text()
+    assert [a.text() for a in t.by_host.actions()] == [
+        "ThinkPad: 51 keys · 2 clicks", "host 2: 14 keys · 1 click", "host 3: 20 keys · 0 clicks"]
+    print("ok  pedometer: history stored, partial minute refreshed, reboot, tray line")
     print("all passed")
 
 

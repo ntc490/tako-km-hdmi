@@ -18,3 +18,4 @@ resume.txt
 # Python packaging
 *.egg-info/
 firmware/tests/matrix_sim/sim
+firmware/tests/stats_sim/test

@@ -43,6 +43,7 @@
 #include "uart_rx.pio.h"
 #include "matrix.h"
 #include "sound.h"
+#include "stats.h"
 
 // ---------------------------------------------------------------- config ----
 #define N_HOSTS            4          // computers (3 in use + 1 spare)
@@ -368,6 +369,66 @@ static void download_task(void) {
     }
 }
 
+// ---- pedometer: STATS and paced HISTORY (stats.c) ------------------------------
+static void send_stats(uint8_t host) {
+    for (int first = 0; first < N_HOSTS; first += HM_STATS_PER_MSG) {
+        uint8_t p[14 + HM_STATS_PER_MSG * 16];
+        hm_put32(&p[0], stats_boot_id());
+        hm_put32(&p[4], stats_minute());
+        hm_put32(&p[8], to_ms_since_boot(get_absolute_time()) / 1000u);
+        p[12] = (uint8_t)first;
+        p[13] = HM_STATS_PER_MSG;
+        for (int i = 0; i < HM_STATS_PER_MSG; i++) {
+            const stats_totals_t *t = stats_totals(first + i);
+            uint8_t *e = &p[14 + i * 16];
+            hm_put32(&e[0], t->keys);
+            hm_put32(&e[4], t->clicks);
+            hm_put32(&e[8], t->wheel);
+            hm_put32(&e[12], t->motion);
+        }
+        host_send(host, HM_STATS, 0, p, sizeof p);
+    }
+}
+
+// One history transfer at a time; it shares the bus with clip downloads, so it
+// only sends while none is running, at the same pace.
+static int      hist_host = -1;
+static uint32_t hist_minute;            // next minute to look at
+static int      hist_next_h;            // next host within that minute
+static uint64_t hist_next_us;
+
+static void history_task(void) {
+    if (hist_host < 0) return;
+    for (int h = 0; h < N_HOSTS; h++) if (dl_active[h]) return;
+    uint64_t t = time_us_64();
+    if (t < hist_next_us) return;
+    hist_next_us = t + DL_PERIOD_US;
+
+    uint8_t p[6 + HM_HIST_PER_MSG * HM_HIST_ENTRY];
+    uint8_t n = 0;
+    bool done = false;
+    while (n < HM_HIST_PER_MSG) {
+        uint16_t keys[STATS_HOSTS], clicks[STATS_HOSTS];
+        uint32_t m = hist_minute;
+        if (!stats_next_minute(&m, keys, clicks)) { done = true; break; }
+        if (m != hist_minute) { hist_minute = m; hist_next_h = 0; }
+        for (; hist_next_h < STATS_HOSTS && n < HM_HIST_PER_MSG; hist_next_h++) {
+            if (!keys[hist_next_h] && !clicks[hist_next_h]) continue;
+            uint8_t *e = &p[6 + n++ * HM_HIST_ENTRY];
+            hm_put32(e, m);
+            e[4] = (uint8_t)hist_next_h;
+            e[5] = (uint8_t)keys[hist_next_h];   e[6] = (uint8_t)(keys[hist_next_h] >> 8);
+            e[7] = (uint8_t)clicks[hist_next_h]; e[8] = (uint8_t)(clicks[hist_next_h] >> 8);
+        }
+        if (hist_next_h >= STATS_HOSTS) { hist_minute++; hist_next_h = 0; }
+    }
+    hm_put32(p, stats_boot_id());
+    p[4] = done ? HIST_DONE : 0;
+    p[5] = n;
+    host_send((uint8_t)hist_host, HM_HISTORY, 0, p, (uint8_t)(6 + n * HM_HIST_ENTRY));
+    if (done) hist_host = -1;
+}
+
 // Paste: Hyper+V sends PASTE_REQUEST; the app answers with INJECT once its
 // clipboard is set. Only that host, only within PASTE_WINDOW_MS, only a paste
 // chord: the vendor interface must never become a general keystroke injector.
@@ -488,6 +549,15 @@ static void host_msg(int host, const uint8_t *m, uint8_t len, uint32_t now) {
         host_result(host, seq, type, HR_OK);
         break;
     }
+    case HM_GET_STATS:
+        send_stats((uint8_t)host);
+        break;
+    case HM_GET_HISTORY:
+        if (n < 4) return;
+        hist_host = host;
+        hist_minute = hm_get32(p);
+        hist_next_h = 0;
+        break;
     case HM_SET_SOUND:
         if (n < 1) return;
         sound_set(p[0] != 0);
@@ -1040,7 +1110,9 @@ static void handle_report(const evt_t *ev, uint32_t now) {
 #if TAKO_DEBUG
         if (verbose) log_hex("[kbd] wire ", k, n);
 #endif
-        if (hotkey_consume(k, n, now)) return;
+        bool consumed = hotkey_consume(k, n, now);
+        stats_key_report(active_host, k, !consumed);   // after the hotkey: chords don't count
+        if (consumed) return;
         bus_send((uint8_t)active_host, TAKO_MSG_KBD, k, n);
     } else if (ev->src == SRC_MOUSE) {
         uint8_t m[TAKO_MOUSE_LEN];
@@ -1050,6 +1122,7 @@ static void handle_report(const evt_t *ev, uint32_t now) {
 #if TAKO_DEBUG
         if (verbose) log_hex("[mse] wire ", m, n);
 #endif
+        stats_mouse_report(active_host, m);
         bus_send((uint8_t)active_host, TAKO_MSG_MOUSE, m, n);
     }
 }
@@ -1148,6 +1221,7 @@ static void app_loop(void) {
         typeout_task(now);
         matrix_task(now);
         sound_task(now);
+        history_task();
         hosts_task(now);
         if (desk_dirty) { desk_dirty = false; tako_desk_changed(); }
 
@@ -1315,6 +1389,7 @@ int main(void) {
     return_lines_init();                                      // after the debug console (PIO1)
     matrix_init();                                            // UART0: HDMI matrix
     sound_init();                                             // GP16: piezo
+    stats_init();                                             // pedometer
 
     queue_init(&evt_q, sizeof(evt_t), 64);
 

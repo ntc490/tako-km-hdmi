@@ -15,7 +15,7 @@ import zlib
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
-from . import clipboard, locktime, paste, proto
+from . import clipboard, locktime, paste, pedometer, proto
 
 log = logging.getLogger(__name__)
 
@@ -50,6 +50,13 @@ class Sumi(QObject):
         self._lock_sent = 0.0
         if self.lock_s:
             log.info("this computer locks after %d s idle (%s)", self.lock_s, self.lock_source)
+        try:
+            self.pedometer = pedometer.Pedometer()
+        except Exception:               # a broken database must not stop Sumi
+            log.exception("pedometer history unavailable")
+            self.pedometer = None
+        self._stats_timer = QTimer(self, interval=60_000, timeout=self.poll_stats)
+        self._stats_timer.start()
         self._lock_timer = QTimer(self, interval=300_000, timeout=self._redetect_lock)
         self._lock_timer.start()        # settings can change while Sumi runs
         self._desk_request = False      # this app asked for the running change
@@ -105,6 +112,26 @@ class Sumi(QObject):
     def set_awake(self, host: int, on: bool) -> None:
         log.info("keep %s awake: %s", self.host_name(host), "on" if on else "off")
         self.link.send(proto.set_awake(host, on))
+
+    # ---- pedometer -------------------------------------------------------------
+    def poll_stats(self) -> None:
+        if self.connected and self.host is not None and self.pedometer:
+            self.link.send(proto.encode(proto.GET_STATS))
+
+    def today(self) -> dict | None:
+        return self.pedometer.day() if self.pedometer else None
+
+    def _on_stats(self, m):
+        if self.pedometer and self.pedometer.on_stats(m.payload):
+            self.link.send(proto.encode(proto.GET_HISTORY,
+                                        self.pedometer.history_from().to_bytes(4, "little")))
+
+    def _on_history(self, m):
+        if not self.pedometer:
+            return
+        self.pedometer.on_history(m.payload)
+        if len(m.payload) > 4 and m.payload[4] & proto.HIST_DONE:
+            self.changed.emit()
 
     def set_sound(self, on: bool) -> None:
         self.link.send(proto.encode(proto.SET_SOUND, bytes([int(on)])))
@@ -170,6 +197,8 @@ class Sumi(QObject):
             proto.RESULT: self._on_result,
             proto.DESK: self._on_desk,
             proto.HOSTS: self._on_hosts,
+            proto.STATS: self._on_stats,
+            proto.HISTORY: self._on_history,
         }.get(m.type)
         if handler:
             handler(m)
@@ -184,6 +213,7 @@ class Sumi(QObject):
         if host != self.host:
             self.host = host
             log.info("this computer is %s", self.host_name(host))
+            self.poll_stats()               # catch up on the pedometer right away
             self.changed.emit()
 
     def _on_slot(self, m):

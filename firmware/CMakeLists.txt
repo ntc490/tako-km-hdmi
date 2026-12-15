@@ -43,6 +43,7 @@ add_executable(reader
     reader/reader.c
     reader/matrix.c
     reader/sound.c
+    reader/stats.c
 )
 
 # The SDK's tinyusb_host provides the host stack (usbh.c) but NOT a host-
@@ -60,6 +61,7 @@ target_include_directories(reader PRIVATE
 target_link_libraries(reader PRIVATE
     pico_stdlib
     hardware_pwm
+    pico_rand
     pico_multicore
     hardware_uart
     hardware_gpio

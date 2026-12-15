@@ -31,6 +31,10 @@ def _icon(connected: bool, has_slot: bool, kept_awake: bool = False) -> QIcon:
     return QIcon(pm)
 
 
+def _n(count: int, word: str) -> str:
+    return f"{count:,} {word}{'' if count == 1 else 's'}"
+
+
 def _ago(s: int) -> str:
     if s < 60:
         return "just now"
@@ -51,6 +55,12 @@ class Tray:
         quit_ = QAction("Quit Sumi", triggered=QApplication.quit)
         for a in (self.status, self.slot, self.preview):
             self.menu.addAction(a)
+        # Pedometer: today's totals, and a submenu by computer.
+        self.menu.addSeparator()
+        self.today = QAction(enabled=False)
+        self.menu.addAction(self.today)
+        self.by_host = QMenu("Today by computer")
+        self.menu.addMenu(self.by_host)
         # Desk: the current mode and screens, and buttons to change them.
         self.menu.addSeparator()
         self.desk = QAction(enabled=False)
@@ -115,6 +125,7 @@ class Tray:
         self.clear.setEnabled(bool(slot) and s.connected)
         self._refresh_desk()
         self._refresh_awake()
+        self._refresh_today()
         me = s.hosts[s.host] if s.host is not None and s.host < len(s.hosts) else None
         kept = bool(me and me.reporting and me.in_session and not me.selected and s.tako_live)
         self.icon.setIcon(_icon(s.connected and s.host is not None, bool(slot), kept))
@@ -201,3 +212,19 @@ class Tray:
         if i == self.sumi.host and self.sumi.lock_source:
             return f" · locks after {mins} ({self.sumi.lock_source})"
         return f" · locks after {mins}"
+
+    def _refresh_today(self):
+        s = self.sumi
+        day = s.today()
+        if not day:
+            self.today.setText("Today: no pedometer history")
+            self.by_host.menuAction().setVisible(False)
+            return
+        h, m = divmod(day["active_min"], 60)
+        self.today.setText(f"Today: {_n(day['keys'], 'key')} · {_n(day['clicks'], 'click')} · "
+                           f"{h} h {m:02d} m active")
+        self.by_host.clear()
+        for host, (keys, clicks) in day["hosts"].items():
+            a = self.by_host.addAction(f"{s.host_name(host)}: {_n(keys, 'key')} · {_n(clicks, 'click')}")
+            a.setEnabled(False)
+        self.by_host.menuAction().setVisible(bool(day["hosts"]))

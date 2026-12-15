@@ -10,8 +10,8 @@ import struct
 import zlib
 from dataclasses import dataclass
 
-PROTO_VERSION = 5                           # 3: desk modes, 4: keep-awake status,
-                                            # 5: lock time, sound
+PROTO_VERSION = 6                           # 3: desk modes, 4: keep-awake status,
+                                            # 5: lock time, sound, 6: pedometer
 REPORT_LEN = 64
 HDR_LEN = 4
 MAX_PAYLOAD = REPORT_LEN - HDR_LEN          # 60
@@ -23,9 +23,13 @@ HELLO, CLIP_BEGIN, CLIP_DATA, CLIP_FETCH, CLIP_CLEAR, INJECT, ECHO = (
     0x01, 0x10, 0x11, 0x12, 0x13, 0x14, 0x7F)
 GET_DESK, APPLY_MODE, RELINK, GET_HOSTS, SET_AWAKE, SET_LOCK_TIME, SET_SOUND = (
     0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26)
+GET_STATS, GET_HISTORY = 0x27, 0x28
 # reader -> app
 HELLO_ACK, CLIP_REQUEST, PASTE_REQUEST, SLOT, SLOT_DATA, RESULT, DESK, HOSTS = (
     0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88)
+STATS, HISTORY = 0x89, 0x8A
+HIST_ENTRY = 9                              # [minute u32][host][keys u16][clicks u16]
+HIST_DONE = 0x01
 
 # RESULT codes
 OK, TOO_BIG, BAD_DATA, NO_SLOT, REFUSED, BUSY = range(6)
