@@ -43,6 +43,16 @@ computer). When Tako goes idle the menu says so, with roughly when each
 computer will lock. The tray icon gets a green ring while Tako is keeping this
 computer awake.
 
+**Lock time:** Tako keeps a computer awake only until just before it would lock
+on its own, so each Sumi tells Tako how long its computer takes: from hypridle
+or swayidle on Linux, from the screen-saver, display-sleep and password-delay
+settings on macOS, or from `lock_minutes` in the config. Computers without Sumi
+are assumed to lock after 5 minutes. The keep-awake lines show the value in use.
+Check what Sumi detects with `python -m sumi.locktime`.
+
+**Sound:** "Sound on Tako" in the menu turns the reader's beeps on and off, the
+same as Hyper+H s.
+
 The design and the rest of the roadmap: [PLAN.md](PLAN.md).
 
 ## Run it
@@ -73,6 +83,9 @@ python3 -m venv .venv
 1 = "work MacBook"
 2 = "Mac mini"
 3 = "ThinkPad"
+
+[keep_awake]
+lock_minutes = 10          # only if detection below gets it wrong
 
 [paste]                    # Linux: focused app id -> paste chord
 "org.kde.konsole" = "ctrl+shift+v"

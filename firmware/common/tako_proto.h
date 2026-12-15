@@ -33,6 +33,8 @@ enum {
                              // of the 64-byte report. Reader -> emulator: unicast, or
                              // broadcast to every app. Emulator -> reader: on the
                              // return line, addr = the emulator's own address.
+    TAKO_MSG_LOCK_TIME = 0x13, // unicast, [seconds u16 LE]: how long this computer takes
+                             // to lock when idle (from its Sumi). RAM only.
     TAKO_MSG_STATUS = 0x22,  // emulator -> reader on the RETURN line: keep-awake status,
                              // sent on any change and every TAKO_STATUS_PERIOD_MS.
                              // Payload: see tako_status_t below.
@@ -46,7 +48,7 @@ enum {
 // emulator to the reader, so no contention. Same frame format as the bus.
 #define TAKO_PING_MAX       12
 
-// STATUS payload (little-endian, 8 bytes).
+// STATUS payload (little-endian, 10 bytes).
 #define TAKO_STATUS_PERIOD_MS 10000
 enum {
     TAKO_ST_IN_SESSION = 0x01,   // being kept awake while not selected
@@ -54,7 +56,10 @@ enum {
     TAKO_ST_SUSPENDED  = 0x04,   // the computer is asleep
     TAKO_ST_SELECTED   = 0x08,   // latest tick says this host is selected
     TAKO_ST_LIVE       = 0x10,   // latest tick says live, and it's recent
+    TAKO_ST_LOCK_SET   = 0x20,   // lock_s came from LOCK_TIME, not the default
 };
+#define TAKO_LOCK_MIN_S     60
+#define TAKO_LOCK_MAX_S     7200
 enum {                           // why the session last changed
     TAKO_WHY_NONE = 0,           // nothing yet since boot
     TAKO_WHY_TYPING,             // joined: JOIN_PRESSES real key presses
@@ -71,6 +76,7 @@ typedef struct __attribute__((packed)) {
     uint16_t keepalives;         // taps sent since boot (wrapping)
     uint16_t tap_age_s;          // seconds since the last tap, 0xFFFF = none yet
     uint16_t leave_in_s;         // in session: seconds until it leaves on the lock model
+    uint16_t lock_s;             // the lock time in use
 } tako_status_t;
 
 // Fixed payload layouts. The reader normalises whatever the real device sends

@@ -3,8 +3,10 @@
 Status: **§1 keep-awake status built (2026-12-12)**, not yet run on the
 hardware: emulator `TAKO_MSG_STATUS`, reader `HM_HOSTS` / `HM_SET_AWAKE`
 (host protocol v4), Sumi tray section. Built as designed in A and B, minus the
-"left unexpectedly" notification and the overrides (C). Everything else is
-design only.
+"left unexpectedly" notification and the overrides (C). **§5 lock time and
+§7 audio built the same day** (host protocol v5), not yet on hardware; the
+mute is RAM only (back on after a reader power cycle) to avoid a flash write
+stalling the USB host. Everything else is design only.
 
 ## Priority (2026-12-12)
 
@@ -356,7 +358,8 @@ under the desk.
   notes stepped from the app loop, like the LED patterns. PWM keeps going on
   its own, so nothing blocks typing.
 - **Sounds (short, quiet, distinct):**
-  - host switch: one blip, pitch rising with the host number
+  - host switch: the host number in Morse, one pitch: 1 = E `.`,
+    2 = I `..`, 3 = S `...`, 4 = A `.-`
   - "no screen there" / edge (h / l), and unknown or cancelled commands: a
     low buzz
   - keep-awake on / off (Hyper+H w): rising / falling two-note

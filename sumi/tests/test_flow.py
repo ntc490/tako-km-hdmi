@@ -151,6 +151,29 @@ class FakeReader:
         self.to(host, proto.PASTE_REQUEST, struct.pack("<I", self.slot["id"] if self.slot else 0))
 
 
+HYPRIDLE = """
+general {
+    lock_cmd = pidof hyprlock || hyprlock
+}
+listener {
+    timeout    = 300
+    on-timeout = loginctl lock-session
+}
+listener {
+    timeout    = 600
+    on-timeout = niri msg action power-off-monitors
+}
+listener {
+    timeout    = 1800
+    on-timeout = systemctl suspend
+}
+listener {
+    timeout    = 30
+    on-timeout = echo idle >> /tmp/idle.log
+}
+"""
+
+
 def wait(app, ms):
     end = time.monotonic() + ms / 1000
     while time.monotonic() < end:
@@ -277,22 +300,24 @@ def main():
     print("ok  desk modes: change seen by every app, busy refused, failure reported")
 
     # 8. Keep-awake status: HOSTS parsed and shown, the checkbox sends SET_AWAKE.
-    def entry(flags, why=0, count=0, tap=0xFFFF, leave=0):
-        return struct.pack("<BBHHH", flags, why, count, tap, leave)
+    def entry(flags, why=0, count=0, tap=0xFFFF, leave=0, lock=0):
+        return struct.pack("<BBHHHH", flags, why, count, tap, leave, lock)
     R, S = proto.HS_REPORTING, proto.HS_SUMI
     payload = bytes([1, 4]) + b"".join([
-        entry(R | S | proto.ST_MOUNTED | proto.ST_SELECTED),                       # host 1: in use
-        entry(R | S | proto.ST_MOUNTED | proto.ST_IN_SESSION, 1, 7, 12, 200),      # host 2: kept awake
+        entry(R | S | proto.ST_MOUNTED | proto.ST_SELECTED, lock=300),             # host 1: in use
+        entry(R | S | proto.ST_MOUNTED | proto.ST_IN_SESSION, 1, 7, 12, 200, 300), # host 2: kept awake
         entry(R | proto.ST_MOUNTED | proto.ST_SUSPENDED, 4),                       # host 3: asleep
-        entry(0)])                                                                 # host 4: silent
+        entry(0)]) + bytes([1])                                                    # host 4: silent; sound on
     for h in (0, 1):
         reader.to(h, proto.HOSTS, payload)
-    live, hosts = proto.parse_hosts(payload)
+    live, hosts, sound = proto.parse_hosts(payload)
     assert live and len(hosts) == 4 and hosts[1].tap_age_s == 12 and hosts[0].tap_age_s is None
     t = tray.Tray(apps[1])                                  # host 2's tray
     rows = [a.text() for a in t.host_rows if a.isVisible()]
-    assert rows == ["ThinkPad: in use", "host 2: kept awake (joined by typing) · last tap 12 s ago",
+    assert rows == ["ThinkPad: in use · locks after 5 min (assumed)",
+                    "host 2: kept awake (joined by typing) · last tap 12 s ago · locks after 5 min (assumed)",
                     "host 3: asleep"], rows
+    assert t.sound.isChecked()
     assert t.host_rows[1].isChecked() and not t.host_rows[2].isEnabled()
     assert "keeping 1 computer awake" in t.awake.text()
     sent = []
@@ -304,6 +329,37 @@ def main():
     t.refresh()
     assert "locks in about 4 min" in t.host_rows[1].text() and "idle" in t.awake.text()
     print("ok  keep-awake status: rows, checkbox, idle countdown")
+
+    # 9. Lock time: sent when the emulator reports a different one, then quiet.
+    apps[1].lock_s, apps[1].lock_source, apps[1]._lock_sent = 600, "hypridle", 0.0
+    sent.clear()
+    reader.to(1, proto.HOSTS, payload)                      # emulator says 300, not set
+    assert [m.type for m in sent] == [proto.SET_LOCK_TIME] and sent[0].payload == struct.pack("<H", 600)
+    reader.to(1, proto.HOSTS, payload)                      # within 10 s: no repeat
+    assert len(sent) == 1
+    synced = bytearray(payload)
+    struct.pack_into("<BBHHHH", synced, 2 + proto.HOST_ENTRY,
+                     R | S | proto.ST_MOUNTED | proto.ST_IN_SESSION | proto.ST_LOCK_SET, 1, 7, 12, 200, 600)
+    apps[1]._lock_sent = 0.0
+    reader.to(1, proto.HOSTS, bytes(synced))                # now it matches: nothing sent
+    assert len(sent) == 1
+    t.refresh()
+    assert t.host_rows[1].text().endswith("locks after 10 min (hypridle)"), t.host_rows[1].text()
+    t.sound.trigger()                                       # untick: sound off
+    assert sent[-1].type == proto.SET_SOUND and sent[-1].payload == b"\0"
+    print("ok  lock time synced to the emulator, sound toggle")
+
+    # 10. Lock time detection parsers.
+    from sumi import locktime
+    assert locktime.hypridle_timeout(HYPRIDLE) == 300
+    assert locktime.swayidle_timeout(["swayidle", "-w", "timeout", "600", "swaylock -f",
+                                      "timeout", "120", "notify-send hi"]) == 600
+    assert locktime.mac_parse("300\n", "", " displaysleep 10\n sleep 1\n",
+                              "screenLock delay is 5 seconds") == 65
+    assert locktime.mac_parse("0\n", "", " displaysleep 0\n", "") is None
+    assert locktime.mac_parse("600\n", "120\n", "", "screenLock delay is immediate") == 120
+    assert locktime.detect({"keep_awake": {"lock_minutes": 15}}) == (900, "Sumi config")
+    print("ok  lock time detection: hypridle, swayidle, macOS, config")
     print("all passed")
 
 

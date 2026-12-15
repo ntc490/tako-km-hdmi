@@ -75,6 +75,9 @@ class Tray:
             a.triggered.connect(lambda on, i=i: sumi.set_awake(i, on))
             self.menu.addAction(a)
             self.host_rows.append(a)
+        self.sound = QAction("Sound on Tako", checkable=True)
+        self.sound.triggered.connect(sumi.set_sound)
+        self.menu.addAction(self.sound)
         self.menu.addSeparator()
         self.menu.addAction(self.clear)
         self.menu.addAction(quit_)
@@ -142,6 +145,8 @@ class Tray:
 
     def _refresh_awake(self):
         s = self.sumi
+        self.sound.setChecked(s.sound)
+        self.sound.setEnabled(bool(s.connected and s.hosts))
         if not (s.connected and s.hosts):
             self.awake.setText("Keep awake: no word from the reader")
             for a in self.host_rows:
@@ -160,7 +165,7 @@ class Tray:
             a.setVisible(show)
             if not show:
                 continue
-            a.setText(f"{s.host_name(i)}: {self._host_text(h)}")
+            a.setText(f"{s.host_name(i)}: {self._host_text(h)}{self._lock_text(i, h)}")
             a.setChecked(h.reporting and h.in_session)
             a.setEnabled(h.reporting and h.mounted and not h.asleep)
 
@@ -185,3 +190,14 @@ class Tray:
         if h.why and h.why not in proto.WHY_JOIN:
             return f"not kept awake (left: {proto.WHY_TEXT.get(h.why, '?')})"
         return "not kept awake"
+
+    def _lock_text(self, i, h) -> str:
+        """ · locks after N min (where from), for computers that are on."""
+        if not (h.reporting and h.mounted and not h.asleep and h.lock_s):
+            return ""
+        mins = f"{h.lock_s // 60} min" if h.lock_s % 60 == 0 else f"{h.lock_s} s"
+        if not h.lock_set:
+            return f" · locks after {mins} (assumed)"
+        if i == self.sumi.host and self.sumi.lock_source:
+            return f" · locks after {mins} ({self.sumi.lock_source})"
+        return f" · locks after {mins}"

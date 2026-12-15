@@ -20,8 +20,8 @@
 #pragma once
 #include <stdint.h>
 
-#define TAKO_HOST_PROTO_VERSION  4   // 2: HF_TEXT_ASCII, type-out. 3: desk modes.
-                                     // 4: keep-awake status
+#define TAKO_HOST_PROTO_VERSION  5   // 2: HF_TEXT_ASCII, type-out. 3: desk modes.
+                                     // 4: keep-awake status. 5: lock time, sound
 #define HM_REPORT_LEN            64
 #define HM_HDR_LEN               4
 #define HM_MAX_PAYLOAD           (HM_REPORT_LEN - HM_HDR_LEN)   // 60
@@ -46,6 +46,9 @@ enum {
     HM_RELINK      = 0x22,  // re-link the central display; same replies as APPLY_MODE
     HM_GET_HOSTS   = 0x23,  // -> HOSTS
     HM_SET_AWAKE   = 0x24,  // [host][on] keep that host awake while not selected -> RESULT
+    HM_SET_LOCK_TIME = 0x25,// [seconds u16] how long THIS computer takes to lock when idle
+                            //   (read from its OS settings); forwarded to its emulator
+    HM_SET_SOUND   = 0x26,  // [on] sound feedback on the reader -> RESULT
     HM_ECHO        = 0x7F,  // answered by the emulator itself, unchanged
 };
 
@@ -65,9 +68,10 @@ enum {
     HM_HOSTS         = 0x88,  // keep-awake status, to every app whenever it changes:
                               // [live][n hosts] then per host HM_HOST_ENTRY bytes:
                               // [flags: TAKO_ST_* | HS_REPORTING | HS_SUMI][why TAKO_WHY_*]
-                              // [keepalives u16][tap age s u16][leave in s u16]
+                              // [keepalives u16][tap age s u16][leave in s u16][lock s u16]
+                              // then [sound on] after the host entries
 };
-#define HM_HOST_ENTRY  8
+#define HM_HOST_ENTRY  10
 enum { HS_REPORTING = 0x40,   // the emulator's STATUS is fresh (else ignore the rest)
        HS_SUMI      = 0x80 }; // Sumi is running on that computer
 

@@ -15,7 +15,7 @@ import zlib
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
-from . import clipboard, paste, proto
+from . import clipboard, locktime, paste, proto
 
 log = logging.getLogger(__name__)
 
@@ -45,6 +45,13 @@ class Sumi(QObject):
         self.tako_live = False          # keep-awake status, from the reader
         self.hosts = []                 # proto.HostStatus per host
         self.hosts_rx = 0.0             # monotonic time it arrived
+        self.sound = True               # the reader's sound feedback
+        self.lock_s, self.lock_source = locktime.detect(config)   # None: Tako's default
+        self._lock_sent = 0.0
+        if self.lock_s:
+            log.info("this computer locks after %d s idle (%s)", self.lock_s, self.lock_source)
+        self._lock_timer = QTimer(self, interval=300_000, timeout=self._redetect_lock)
+        self._lock_timer.start()        # settings can change while Sumi runs
         self._desk_request = False      # this app asked for the running change
         link.message.connect(self.on_message)
         link.connected.connect(self.on_connected)
@@ -99,9 +106,34 @@ class Sumi(QObject):
         log.info("keep %s awake: %s", self.host_name(host), "on" if on else "off")
         self.link.send(proto.set_awake(host, on))
 
+    def set_sound(self, on: bool) -> None:
+        self.link.send(proto.encode(proto.SET_SOUND, bytes([int(on)])))
+
+    def _redetect_lock(self):
+        lock_s, source = locktime.detect(self.config)
+        if lock_s != self.lock_s:
+            log.info("lock time now %s s (%s)", lock_s, source or "Tako's default")
+            self.lock_s, self.lock_source, self._lock_sent = lock_s, source, 0.0
+
+    def _sync_lock_time(self):
+        """Tell this computer's emulator its lock time whenever it reports a
+        different one (emulators forget it on a power cycle)."""
+        me = self.hosts[self.host] if self.host is not None and self.host < len(self.hosts) else None
+        if not (self.lock_s and me and me.reporting):
+            return
+        want = max(proto.LOCK_MIN_S, min(proto.LOCK_MAX_S, self.lock_s))
+        if me.lock_set and me.lock_s == want:
+            return
+        if time.monotonic() - self._lock_sent < 10:      # give the last one time to land
+            return
+        self._lock_sent = time.monotonic()
+        log.info("sending lock time %d s to Tako", want)
+        self.link.send(proto.set_lock_time(want))
+
     def _on_hosts(self, m):
-        live, hosts = proto.parse_hosts(m.payload)
-        self.tako_live, self.hosts, self.hosts_rx = live, hosts, time.monotonic()
+        live, hosts, sound = proto.parse_hosts(m.payload)
+        self.tako_live, self.hosts, self.hosts_rx, self.sound = live, hosts, time.monotonic(), sound
+        self._sync_lock_time()
         self.changed.emit()
 
     def _on_desk(self, m):

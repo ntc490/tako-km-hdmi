@@ -42,6 +42,7 @@
 #include "tako_host_proto.h"
 #include "uart_rx.pio.h"
 #include "matrix.h"
+#include "sound.h"
 
 // ---------------------------------------------------------------- config ----
 #define N_HOSTS            4          // computers (3 in use + 1 spare)
@@ -85,6 +86,7 @@ static const uint ret_pin[4] = { 9, 10, 11, 15 };
 //          h / l -> the host on the screen to the left / right (also ← / →),
 //                   in the current desk mode (matrix_screen_neighbor)
 //          w     -> toggle keep-awake for the current host (its emulator stores it)
+//          s     -> sound feedback on / off (sound.c)
 //          m     -> desk-mode menu, then: w work, t thinkpad, m mac-mini,
 //                   r re-link the central display (matrix.c)
 //          Esc / anything else / timeout -> cancel
@@ -213,7 +215,9 @@ static int last_host = 0;                  // for ";" (toggle back)
 static bool desk_dirty;                    // active host changed: send HM_DESK
 
 static void switch_to_host(int k) {
-    if (k < 0 || k >= N_HOSTS || k == active_host) return;
+    if (k < 0 || k >= N_HOSTS) return;
+    sound_play(SND_HOST, k);                 // also when already there: "you're on k"
+    if (k == active_host) return;
 
     // Release any held keys/buttons on the host we're leaving, so nothing sticks.
     static const uint8_t zero_kbd[TAKO_KBD_LEN]   = {0};
@@ -478,6 +482,17 @@ static void host_msg(int host, const uint8_t *m, uint8_t len, uint32_t now) {
         host_result(host, seq, type, HR_OK);
         break;
     }
+    case HM_SET_LOCK_TIME: {                   // for the sender's own emulator
+        if (n < 2) return;
+        bus_send((uint8_t)host, TAKO_MSG_LOCK_TIME, p, 2);
+        host_result(host, seq, type, HR_OK);
+        break;
+    }
+    case HM_SET_SOUND:
+        if (n < 1) return;
+        sound_set(p[0] != 0);
+        host_result(host, seq, type, HR_OK);
+        break;
     case HM_GET_DESK:
         send_desk((uint8_t)host);
         break;
@@ -493,7 +508,11 @@ static void host_msg(int host, const uint8_t *m, uint8_t len, uint32_t now) {
     case HM_CLIP_BEGIN: {
         if (n < 17) return;
         uint32_t size = hm_get32(&p[4]);
-        if (size == 0 || size > TAKO_SLOT_MAX) { host_result(host, seq, type, HR_TOO_BIG); return; }
+        if (size == 0 || size > TAKO_SLOT_MAX) {
+            host_result(host, seq, type, HR_TOO_BIG);
+            sound_play(SND_COPY_FAIL, 0);
+            return;
+        }
         for (int h = 0; h < N_HOSTS; h++) dl_active[h] = false;
         typeout_stop("stopped: new upload");
         slot_valid    = false;
@@ -513,6 +532,7 @@ static void host_msg(int host, const uint8_t *m, uint8_t len, uint32_t now) {
             LOG("[clip] upload from host %d broke at %lu\n", host + 1, (unsigned long)up_got);
             up_host = -1;
             host_result(host, seq, HM_CLIP_BEGIN, HR_BAD_DATA);
+            sound_play(SND_COPY_FAIL, 0);
             return;
         }
         memcpy(&slot[off], &p[4], cnt);
@@ -522,6 +542,7 @@ static void host_msg(int host, const uint8_t *m, uint8_t len, uint32_t now) {
         if (hm_crc32(0, slot, slot_size) != slot_crc) {
             LOG("[clip] upload from host %d: CRC mismatch\n", host + 1);
             host_result(host, seq, HM_CLIP_BEGIN, HR_BAD_DATA);
+            sound_play(SND_COPY_FAIL, 0);
             return;
         }
         slot_valid  = true;
@@ -530,6 +551,7 @@ static void host_msg(int host, const uint8_t *m, uint8_t len, uint32_t now) {
         LOG("[clip] slot <- host %d: %lu bytes (%lu chars)\n", host + 1,
             (unsigned long)slot_size, (unsigned long)slot_text_len);
         host_result(host, seq, HM_CLIP_BEGIN, HR_OK);
+        sound_play(SND_COPY_OK, 0);
         send_slot(TAKO_ADDR_BROADCAST, now);
         break;
     }
@@ -605,11 +627,18 @@ static uint8_t hosts_payload(uint8_t *p, bool ages, uint32_t now) {
         e[4] = (uint8_t)tap;   e[5] = (uint8_t)(tap >> 8);
         e[6] = (uint8_t)leave; e[7] = (uint8_t)(leave >> 8);
     }
-    return (uint8_t)(2 + N_HOSTS * HM_HOST_ENTRY);
+    for (int i = 0; i < N_HOSTS; i++) {        // lock time: not an age, always included
+        bool fresh = host_status_seen[i] && (uint32_t)(now - host_status_ms[i]) < STATUS_STALE_MS;
+        uint8_t *e = &p[2 + i * HM_HOST_ENTRY];
+        e[8] = fresh ? (uint8_t)host_status[i].lock_s : 0;
+        e[9] = fresh ? (uint8_t)(host_status[i].lock_s >> 8) : 0;
+    }
+    p[2 + N_HOSTS * HM_HOST_ENTRY] = sound_enabled();
+    return (uint8_t)(3 + N_HOSTS * HM_HOST_ENTRY);
 }
 
 static void send_hosts(uint8_t addr, uint32_t now) {
-    uint8_t p[2 + N_HOSTS * HM_HOST_ENTRY];
+    uint8_t p[3 + N_HOSTS * HM_HOST_ENTRY];
     host_send(addr, HM_HOSTS, 0, p, hosts_payload(p, true, now));
 }
 
@@ -618,7 +647,7 @@ static void send_hosts(uint8_t addr, uint32_t now) {
 // computer, and live/idle.
 static void hosts_task(uint32_t now) {
     static uint32_t last_ms;
-    static uint8_t  last[2 + N_HOSTS * HM_HOST_ENTRY];
+    static uint8_t  last[3 + N_HOSTS * HM_HOST_ENTRY];
     if ((uint32_t)(now - last_ms) < 500) return;
     last_ms = now;
     uint8_t cur[sizeof last];
@@ -676,7 +705,14 @@ static void send_desk(uint8_t addr) {
     host_send(addr, HM_DESK, 0, p, sizeof p);
 }
 
-void tako_desk_changed(void) { send_desk(TAKO_ADDR_BROADCAST); }
+void tako_desk_changed(void) {
+    static uint8_t prev_job;                 // a mode change or relink just ended: chime
+    matrix_status_t st;
+    matrix_status(&st);
+    if (prev_job && !st.job) sound_play(st.last_result == 1 ? SND_MODE_OK : SND_MODE_FAIL, 0);
+    prev_job = st.job;
+    send_desk(TAKO_ADDR_BROADCAST);
+}
 
 void tako_mode_leave(int host) {
     LOG("[mx] host %d is on no display: leaves the session\n", host + 1);
@@ -744,7 +780,7 @@ static void hk_mode_command(uint8_t key) {
     case HID_KEY_T: matrix_apply_mode(MODE_THINKPAD); break;
     case HID_KEY_M: matrix_apply_mode(MODE_MINI);     break;
     case HID_KEY_R: matrix_relink();                  break;
-    default:        LOG("[hk] mode menu: cancel (key %02X)\n", key); break;
+    default:        LOG("[hk] mode menu: cancel (key %02X)\n", key); sound_play(SND_NOPE, 0); break;
     }
 }
 
@@ -761,18 +797,31 @@ static void hk_command(uint8_t key) {
         int dir = (key == HID_KEY_H || key == HID_KEY_ARROW_LEFT) ? -1 : 1;
         int to = matrix_screen_neighbor(cur, dir);
         if (to >= 0 && to < N_HOSTS) switch_to_host(to);
-        else LOG("[hk] no screen to the %s of host %d\n", dir < 0 ? "left" : "right", cur + 1);
+        else {
+            LOG("[hk] no screen to the %s of host %d\n", dir < 0 ? "left" : "right", cur + 1);
+            sound_play(SND_NOPE, 0);
+        }
         break;
     }
-    case HID_KEY_W:
+    case HID_KEY_W: {
         LOG("[hk] toggle keep-awake on host %d\n", cur + 1);
         bus_send((uint8_t)cur, TAKO_MSG_WAKE, NULL, 0);
+        uint32_t now = to_ms_since_boot(get_absolute_time());   // new state, if we know the old
+        bool known = host_status_seen[cur] && (uint32_t)(now - host_status_ms[cur]) < STATUS_STALE_MS;
+        bool was = host_status[cur].flags & TAKO_ST_IN_SESSION;
+        sound_play(!known ? SND_TOGGLE : was ? SND_AWAKE_OFF : SND_AWAKE_ON, 0);
+        break;
+    }
+    case HID_KEY_S:
+        sound_set(!sound_enabled());
+        LOG("[hk] sound %s\n", sound_enabled() ? "on" : "off");
         break;
     default:
         if (key >= HID_KEY_1 && key <= HID_KEY_9 && key - HID_KEY_1 < N_HOSTS)
             switch_to_host(key - HID_KEY_1);
         else
             LOG("[hk] cancel (key %02X)\n", key);                 // Esc or unknown
+        sound_play(SND_NOPE, 0);
         break;
     }
 }
@@ -842,6 +891,7 @@ static bool hotkey_consume(const uint8_t *r, uint8_t len, uint32_t now) {
     case HK_AWAIT_CMD:
         if ((int32_t)(now - hk_deadline) >= 0) {    // too slow: give up
             LOG("[hk] timeout\n");
+            sound_play(SND_NOPE, 0);
             hk_mode_menu = false;
             hk_state = HK_IDLE;
             return false;                           // forward this report normally
@@ -1097,6 +1147,7 @@ static void app_loop(void) {
         inject_task(now);
         typeout_task(now);
         matrix_task(now);
+        sound_task(now);
         hosts_task(now);
         if (desk_dirty) { desk_dirty = false; tako_desk_changed(); }
 
@@ -1263,6 +1314,7 @@ int main(void) {
 
     return_lines_init();                                      // after the debug console (PIO1)
     matrix_init();                                            // UART0: HDMI matrix
+    sound_init();                                             // GP16: piezo
 
     queue_init(&evt_q, sizeof(evt_t), 64);
 

@@ -50,9 +50,9 @@
 // and terminals don't print anything (an unbound F13 did both).
 #define KEEPALIVE_MOD   KEYBOARD_MODIFIER_LEFTSHIFT
 
-// Session (see below). The host's own lock timer is assumed, not measured.
-// TODO: make HOST_LOCK_MS settable per host.
-#define HOST_LOCK_MS    (5u * 60u * 1000u)   // host locks after this long without input
+// Session (see below). The host's own lock timer: 5 min unless its Sumi has
+// sent the real value (TAKO_MSG_LOCK_TIME, read from the OS settings).
+#define HOST_LOCK_MS    (5u * 60u * 1000u)   // default: host locks after this long without input
 #define LOCK_MARGIN_MS  15000                // leave the session this much before it does
 #define JOIN_PRESSES    3                    // real key presses that make a host join
 
@@ -100,12 +100,14 @@ static void led_task(uint32_t now) {
 // its login screen (or headless) isn't woken every 30 s.
 //   join:  JOIN_PRESSES real key presses forwarded to it, or Hyper+H w
 //   leave: host suspends (asleep) or unmounts (off/unplugged), Hyper+H w, or
-//          nothing sent to it for HOST_LOCK_MS - LOCK_MARGIN_MS.
+//          nothing sent to it for host_lock_ms - LOCK_MARGIN_MS.
 // The last rule models the host's own lock timer: every input it gets comes
 // from us (forwarded reports and our Shift taps), so we know exactly how long
 // it has been idle. If something else keeps it awake (its own keyboard, a
 // video), it just leaves early — it is never tapped after it has locked.
 // Membership is RAM only: a reboot starts with no session.
+static uint32_t host_lock_ms = HOST_LOCK_MS;
+static bool     lock_set = false;              // host_lock_ms came from LOCK_TIME
 static bool     in_session = false;
 static uint8_t  session_why = TAKO_WHY_NONE;   // reported in STATUS
 static uint16_t keepalive_count = 0;
@@ -138,7 +140,7 @@ static void session_count_presses(const uint8_t *r) {
 }
 
 static void session_task(uint32_t now) {
-    if ((uint32_t)(now - last_sent_ms) < HOST_LOCK_MS - LOCK_MARGIN_MS) return;
+    if ((uint32_t)(now - last_sent_ms) < host_lock_ms - LOCK_MARGIN_MS) return;
     if (in_session) session_set(false, TAKO_WHY_LOCK, "host idle, about to lock");
     join_presses = 0;                       // stale presses don't add up across days
 }
@@ -359,6 +361,17 @@ static void handle_frame(uint8_t addr, uint8_t type, const uint8_t *pl, uint8_t 
         return;
     }
 
+    if (type == TAKO_MSG_LOCK_TIME) {              // from this computer's Sumi
+        if (len < 2) return;
+        uint32_t s = pl[0] | (uint32_t)pl[1] << 8;
+        if (s < TAKO_LOCK_MIN_S) s = TAKO_LOCK_MIN_S;
+        if (s > TAKO_LOCK_MAX_S) s = TAKO_LOCK_MAX_S;
+        if (!lock_set || host_lock_ms != s * 1000) LOG("[session] lock time %lu s\n", (unsigned long)s);
+        host_lock_ms = s * 1000;
+        lock_set = true;
+        return;
+    }
+
     if (type == TAKO_MSG_LEAVE) {                  // desk mode: this host is off screen
         session_set(false, TAKO_WHY_NO_DISPLAY, "on no display");
         return;
@@ -440,15 +453,17 @@ static void status_task(uint32_t now) {
     static uint32_t last_ms;
     static uint8_t  last_flags = 0xFF, last_why = 0xFF;
     static uint16_t last_count;
+    static uint32_t last_lock;
     bool live = reader_live && (uint32_t)(now - last_tick_ms) < TICK_TIMEOUT_MS;
     uint8_t flags = (in_session ? TAKO_ST_IN_SESSION : 0) | (tud_mounted() ? TAKO_ST_MOUNTED : 0) |
                     (tud_suspended() ? TAKO_ST_SUSPENDED : 0) | (selected ? TAKO_ST_SELECTED : 0) |
-                    (live ? TAKO_ST_LIVE : 0);
+                    (live ? TAKO_ST_LIVE : 0) | (lock_set ? TAKO_ST_LOCK_SET : 0);
     if (flags == last_flags && session_why == last_why && keepalive_count == last_count &&
-        (uint32_t)(now - last_ms) < TAKO_STATUS_PERIOD_MS) return;
+        host_lock_ms == last_lock && (uint32_t)(now - last_ms) < TAKO_STATUS_PERIOD_MS) return;
     last_ms = now; last_flags = flags; last_why = session_why; last_count = keepalive_count;
+    last_lock = host_lock_ms;
 
-    uint32_t idle = now - last_sent_ms, limit = HOST_LOCK_MS - LOCK_MARGIN_MS;
+    uint32_t idle = now - last_sent_ms, limit = host_lock_ms - LOCK_MARGIN_MS;
     uint32_t tap_age = (now - last_keepalive_ms) / 1000;
     tako_status_t st = {
         .flags = flags,
@@ -456,6 +471,7 @@ static void status_task(uint32_t now) {
         .keepalives = keepalive_count,
         .tap_age_s = !keepalive_any ? 0xFFFF : (uint16_t)(tap_age > 0xFFFE ? 0xFFFE : tap_age),
         .leave_in_s = (uint16_t)(in_session && idle < limit ? (limit - idle) / 1000 : 0),
+        .lock_s = (uint16_t)(host_lock_ms / 1000),
     };
     ret_frame(TAKO_MSG_STATUS, (const uint8_t *)&st, sizeof st);
 }

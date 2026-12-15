@@ -27,12 +27,13 @@ lines (Sumi clipboard) and the matrix port (desk modes).
 | 18 | GND | debug-header GND | — |
 | 19 | GP14 | **DEBUG TX** (PIO1 UART, 115200 8N1) → USB-serial RX | wired |
 | 20 | GP15 | **RETURN RX** from emulator 3 (PIO1 UART) | planned |
+| 21 | GP16 | **Piezo** (PWM): GP16 → ~100 Ω → passive piezo → GND | planned |
 | 36 | 3V3 OUT | MAX3232 module **VCC** (never 5 V) | wired |
 | 38 | GND | common ground: rail, USB-A sockets, emulators | wired |
 | 40 | VBUS | **+5 V rail** in from the charger → USB-A VBUS, emulators | wired |
 | — | GP25 | onboard LED: off = no device, blink = idle, solid = live | wired |
 
-Free: GP4–7, GP16–22, GP26–28.
+Free: GP4–7, GP17–22, GP26–28.
 
 - D+ must be on the **lower** GPIO of each USB pair, or the device won't enumerate.
 - Return lines 1–3 use PIO1 receivers (`reader/uart_rx.pio`). Drain them from an

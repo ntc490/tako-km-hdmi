@@ -10,7 +10,8 @@ import struct
 import zlib
 from dataclasses import dataclass
 
-PROTO_VERSION = 4                           # 3: desk modes, 4: keep-awake status
+PROTO_VERSION = 5                           # 3: desk modes, 4: keep-awake status,
+                                            # 5: lock time, sound
 REPORT_LEN = 64
 HDR_LEN = 4
 MAX_PAYLOAD = REPORT_LEN - HDR_LEN          # 60
@@ -20,7 +21,8 @@ SLOT_MAX = 64 * 1024                        # compressed bytes the reader holds
 # app -> reader
 HELLO, CLIP_BEGIN, CLIP_DATA, CLIP_FETCH, CLIP_CLEAR, INJECT, ECHO = (
     0x01, 0x10, 0x11, 0x12, 0x13, 0x14, 0x7F)
-GET_DESK, APPLY_MODE, RELINK, GET_HOSTS, SET_AWAKE = 0x20, 0x21, 0x22, 0x23, 0x24
+GET_DESK, APPLY_MODE, RELINK, GET_HOSTS, SET_AWAKE, SET_LOCK_TIME, SET_SOUND = (
+    0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26)
 # reader -> app
 HELLO_ACK, CLIP_REQUEST, PASTE_REQUEST, SLOT, SLOT_DATA, RESULT, DESK, HOSTS = (
     0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88)
@@ -140,12 +142,14 @@ class Desk:
 
 # Keep-awake status (HOSTS): flags from the emulator (firmware/common/tako_proto.h
 # TAKO_ST_*) plus two the reader adds.
-ST_IN_SESSION, ST_MOUNTED, ST_SUSPENDED, ST_SELECTED, ST_LIVE = 0x01, 0x02, 0x04, 0x08, 0x10
+ST_IN_SESSION, ST_MOUNTED, ST_SUSPENDED, ST_SELECTED, ST_LIVE, ST_LOCK_SET = (
+    0x01, 0x02, 0x04, 0x08, 0x10, 0x20)
+LOCK_MIN_S, LOCK_MAX_S = 60, 7200
 HS_REPORTING, HS_SUMI = 0x40, 0x80
 WHY_TEXT = {1: "joined by typing", 2: "Hyper+H w", 3: "set from Sumi", 4: "it went to sleep",
             5: "it's off or unplugged", 6: "it was about to lock", 7: "it's on no display"}
 WHY_JOIN = {1, 2, 3}
-HOST_ENTRY = 8
+HOST_ENTRY = 10
 
 
 @dataclass
@@ -155,6 +159,7 @@ class HostStatus:
     keepalives: int
     tap_age_s: int | None   # None: no tap since the emulator started
     leave_in_s: int
+    lock_s: int = 0         # lock time the emulator uses
 
     reporting = property(lambda s: bool(s.flags & HS_REPORTING))
     sumi = property(lambda s: bool(s.flags & HS_SUMI))
@@ -162,19 +167,26 @@ class HostStatus:
     mounted = property(lambda s: bool(s.flags & ST_MOUNTED))
     asleep = property(lambda s: bool(s.flags & ST_SUSPENDED))
     selected = property(lambda s: bool(s.flags & ST_SELECTED))
+    lock_set = property(lambda s: bool(s.flags & ST_LOCK_SET))
 
 
-def parse_hosts(p: bytes) -> tuple[bool, list[HostStatus]]:
-    """(Tako live, one HostStatus per host) from a HOSTS payload."""
+def parse_hosts(p: bytes) -> tuple[bool, list[HostStatus], bool]:
+    """(Tako live, one HostStatus per host, sound on) from a HOSTS payload."""
     if len(p) < 2:
-        return False, []
+        return False, [], True
     live, n = bool(p[0]), p[1]
     hosts = []
     for i in range(n):
         e = p[2 + i * HOST_ENTRY: 2 + (i + 1) * HOST_ENTRY].ljust(HOST_ENTRY, b"\0")
-        flags, why, count, tap, leave = struct.unpack("<BBHHH", e)
-        hosts.append(HostStatus(flags, why, count, None if tap == 0xFFFF else tap, leave))
-    return live, hosts
+        flags, why, count, tap, leave, lock = struct.unpack("<BBHHHH", e)
+        hosts.append(HostStatus(flags, why, count, None if tap == 0xFFFF else tap, leave, lock))
+    end = 2 + n * HOST_ENTRY
+    sound = bool(p[end]) if len(p) > end else True
+    return live, hosts, sound
+
+
+def set_lock_time(seconds: int) -> bytes:
+    return encode(SET_LOCK_TIME, struct.pack("<H", max(LOCK_MIN_S, min(LOCK_MAX_S, seconds))))
 
 
 def set_awake(host: int, on: bool) -> bytes:
