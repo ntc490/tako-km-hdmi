@@ -85,9 +85,10 @@ already on are skipped (in thinkpad mode, `l` from the ThinkPad goes straight to
 the Mac mini). Nothing happens at either edge. From a computer on no screen
 (the MacBook in thinkpad mode), either key goes to the central display's.
 
-**Sounds** (with a piezo on GP16, [pinout](../docs/pinout.md)): on every switch,
-the host number in Morse: host 1 `.` (E), 2 `..` (I), 3 `...` (S), 4 `.-` (A); a low buzz for an edge, an unknown key or a
-timeout; rising / falling notes for keep-awake on / off; a chime when a desk
+**Sounds** (with a piezo on GP16, [pinout](../docs/pinout.md)): a short low tick
+when Hyper+H is ready for a command; on every switch, the host number in Morse:
+host 1 `.` (E), 2 `..` (I), 3 `...` (S), 4 `.-` (A), an octave lower if you were
+already there; a low buzz for an edge, an unknown key or a timeout; rising / falling notes for keep-awake on / off; a chime when a desk
 mode finishes (two low notes if it failed); a tick when Hyper+C is stored.
 
 Works on any keyboard — no keyboard firmware changes. The command key can be

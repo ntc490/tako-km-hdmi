@@ -217,8 +217,11 @@ static bool desk_dirty;                    // active host changed: send HM_DESK
 
 static void switch_to_host(int k) {
     if (k < 0 || k >= N_HOSTS) return;
-    sound_play(SND_HOST, k);                 // also when already there: "you're on k"
-    if (k == active_host) return;
+    if (k == active_host) {                  // "you're already on k"
+        sound_play(SND_HERE, k);
+        return;
+    }
+    sound_play(SND_HOST, k);
 
     // Release any held keys/buttons on the host we're leaving, so nothing sticks.
     static const uint8_t zero_kbd[TAKO_KBD_LEN]   = {0};

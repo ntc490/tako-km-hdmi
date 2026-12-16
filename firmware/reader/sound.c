@@ -34,15 +34,21 @@ static const note_t P_PREFIX[]    = { {660, 15} };
 // Host switch: the host number in Morse, one pitch, standard PARIS timing:
 // dot = 1200 / WPM ms, dash = 3 dots, 1 dot between elements.
 #define MORSE_WPM  20                    // 20 -> 60 ms dot; 25 -> 48 ms
+// Already on that host: the same letter an octave lower.
 #define MORSE_HZ   1319
+#define HERE_HZ    (MORSE_HZ / 2)
 #define DOT_MS     (1200 / MORSE_WPM)
-#define DOT        { MORSE_HZ, DOT_MS }
-#define DASH       { MORSE_HZ, 3 * DOT_MS }
+#define DOT(f)     { f, DOT_MS }
+#define DASH(f)    { f, 3 * DOT_MS }
 #define GAP        { 0, DOT_MS }
-static const note_t P_HOST1[] = { DOT };                         // E  .
-static const note_t P_HOST2[] = { DOT, GAP, DOT };               // I  ..
-static const note_t P_HOST3[] = { DOT, GAP, DOT, GAP, DOT };     // S  ...
-static const note_t P_HOST4[] = { DOT, GAP, DASH };              // A  .-
+#define E(f)       { DOT(f) }
+#define I(f)       { DOT(f), GAP, DOT(f) }
+#define S(f)       { DOT(f), GAP, DOT(f), GAP, DOT(f) }
+#define A(f)       { DOT(f), GAP, DASH(f) }
+static const note_t P_HOST1[] = E(MORSE_HZ), P_HERE1[] = E(HERE_HZ);   // E  .
+static const note_t P_HOST2[] = I(MORSE_HZ), P_HERE2[] = I(HERE_HZ);   // I  ..
+static const note_t P_HOST3[] = S(MORSE_HZ), P_HERE3[] = S(HERE_HZ);   // S  ...
+static const note_t P_HOST4[] = A(MORSE_HZ), P_HERE4[] = A(HERE_HZ);   // A  .-
 
 static const note_t *pat;
 static uint8_t  pat_len, pat_idx;
@@ -82,6 +88,14 @@ void sound_play(int id, int arg) {
         case 2:  PAT(P_HOST3); break;
         case 3:  PAT(P_HOST4); break;
         default: PAT(P_HOST1); break;
+        }
+        break;
+    case SND_HERE:
+        switch (arg) {
+        case 1:  PAT(P_HERE2); break;
+        case 2:  PAT(P_HERE3); break;
+        case 3:  PAT(P_HERE4); break;
+        default: PAT(P_HERE1); break;
         }
         break;
     case SND_NOPE:      PAT(P_NOPE);      break;

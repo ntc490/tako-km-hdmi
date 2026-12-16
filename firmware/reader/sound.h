@@ -7,6 +7,7 @@
 
 enum {
     SND_HOST,          // host switch: the host number in Morse, E I S A (arg = host index)
+    SND_HERE,          // already on that host: its Morse an octave lower (arg = host index)
     SND_NOPE,          // edge (h / l), unknown or cancelled command: a low buzz
     SND_AWAKE_ON,      // keep-awake on: rising two notes
     SND_AWAKE_OFF,     // keep-awake off: falling two notes
