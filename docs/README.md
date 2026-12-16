@@ -71,6 +71,7 @@ video matrix.
 | [telemetry.md](telemetry.md) | (future) publish live/idle + active host to Home Assistant via a bus-tap node |
 | [plan-hdmi-modes.md](plan-hdmi-modes.md) | Desk modes: matrix control, Hyper+H m, focus by screen (built) |
 | [plan-next.md](plan-next.md) | Next: keep-awake status (built), pedometer, programmable desk layout, lock all, and the whole backlog |
+| [plan-clipboard-history.md](plan-clipboard-history.md) | **WIP**: clipboard history in Sumi (Jumpcut-style cycling with Hyper+B); open questions to settle before building |
 
 ## Status
 
