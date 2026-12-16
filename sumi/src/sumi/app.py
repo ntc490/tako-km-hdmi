@@ -34,6 +34,7 @@ class Sumi(QObject):
         self.config = config
         self.connected = False
         self.host = None                # this computer's host index, from HELLO_ACK
+        self._warned_version = None     # protocol mismatch already reported
         self.slot = None                # proto.SlotInfo
         self.slot_rx = 0.0              # monotonic time the slot info arrived
         self.cache = {}                 # slot id -> text this app uploaded or downloaded
@@ -181,6 +182,7 @@ class Sumi(QObject):
     def on_connected(self, up: bool) -> None:
         self.connected = up
         if not up:
+            self._warned_version = None     # a new connection may be new firmware: warn again
             self.host = None
             self.desk = None
             self.hosts = []
@@ -207,7 +209,10 @@ class Sumi(QObject):
         if len(m.payload) < 3:
             return
         version, host = m.payload[0], m.payload[1]
-        if version != proto.PROTO_VERSION:
+        # HELLO_ACK answers every heartbeat (2 s): say it once per connection.
+        if version != proto.PROTO_VERSION and version != self._warned_version:
+            self._warned_version = version
+            log.warning("Tako speaks protocol %d, this app %d", version, proto.PROTO_VERSION)
             self.notify.emit("Sumi", f"Tako speaks protocol {version}, this app {proto.PROTO_VERSION}: "
                              "update one of them")
         if host != self.host:

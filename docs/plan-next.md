@@ -9,8 +9,9 @@ mute is RAM only (back on after a reader power cycle) to avoid a flash write
 stalling the USB host. **§2 pedometer built 2026-12-15** (host protocol v6):
 reader counts, `HM_STATS` / `HM_HISTORY` through each emulator's existing
 relay (no emulator change), Sumi history in SQLite and a tray line. Not yet
-built: the charts window and break reminders. Everything else is design
-only.
+built: the charts window and break reminders. **§6 popover built
+2026-12-15** for Linux (macOS keeps its native left-click menu); clicking a
+computer to switch to it isn't in yet. Everything else is design only.
 
 ## Priority (2026-12-12)
 
@@ -18,7 +19,7 @@ only.
 |---|---|---|---|
 | — | Keep-awake status in Sumi | §1 | built, testing |
 | 1 | Lock time per computer | §5 | Sumi, reader, emulator |
-| 2 | Left-click popover in Sumi | §6 | Sumi |
+| — | Left-click popover in Sumi | §6 | built (Linux), testing |
 | 3 | Audio feedback | §7 | reader + a piezo |
 | — | Keyboard pedometer | §2 | built, testing |
 | 5 | Programmable desk layout + auto-discovery | §3 | Sumi, reader |
@@ -73,8 +74,9 @@ reader knows only live/idle and who's selected. Sumi sees none of it today.
   visible: you can see the countdown to everything locking.
 - A **"Keep this computer awake"** check item: the same as Hyper+H w, sent
   through the reader to that computer's emulator.
-- The **tray icon** gets a small mark while this computer is being kept awake
-  by Tako (not while it's the selected one). The tooltip says why.
+- ~~The tray icon gets a small mark while this computer is kept awake.~~
+  Dropped 2026-12-15: it cluttered the icon at bar size; the menu and
+  popover show it.
 - Optional, later: a notification when this computer leaves the session
   unexpectedly ("left: on no display").
 

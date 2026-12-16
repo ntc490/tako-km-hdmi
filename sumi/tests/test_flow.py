@@ -333,21 +333,24 @@ def main():
     live, hosts, sound = proto.parse_hosts(payload)
     assert live and len(hosts) == 4 and hosts[1].tap_age_s == 12 and hosts[0].tap_age_s is None
     t = tray.Tray(apps[1])                                  # host 2's tray
-    rows = [a.text() for a in t.host_rows if a.isVisible()]
+    w = t.popover                                           # the Sumi window
+    w.refresh()
+    rows = [f"{n.text()}: {st.text()}" for b, n, st in w.host_widgets if not n.isHidden()]
     assert rows == ["ThinkPad: in use · locks after 5 min (assumed)",
-                    "host 2: kept awake (joined by typing) · last tap 12 s ago · locks after 5 min (assumed)",
+                    "host 2  (this one): kept awake (joined by typing) · last tap 12 s ago"
+                    " · locks after 5 min (assumed)",
                     "host 3: asleep"], rows
-    assert t.sound.isChecked()
-    assert t.host_rows[1].isChecked() and not t.host_rows[2].isEnabled()
-    assert "keeping 1 computer awake" in t.awake.text()
+    assert w.sound.isChecked()
+    assert w.host_widgets[1][0].isChecked() and not w.host_widgets[2][0].isEnabled()
+    assert "keeping 1 computer awake" in w.awake.text()
     sent = []
     apps[1].link.send = lambda r: sent.append(proto.decode(r))
-    t.host_rows[1].trigger()                                # uncheck host 2
+    w.host_widgets[1][0].click()                            # uncheck host 2
     assert sent[-1].type == proto.SET_AWAKE and sent[-1].payload == bytes([1, 0])
     for h in (0, 1):                                        # Tako goes idle
         reader.to(h, proto.HOSTS, bytes([0]) + payload[1:])
-    t.refresh()
-    assert "locks in about 4 min" in t.host_rows[1].text() and "idle" in t.awake.text()
+    w.refresh()
+    assert "locks in about 4 min" in w.host_widgets[1][2].text() and "idle" in w.awake.text()
     print("ok  keep-awake status: rows, checkbox, idle countdown")
 
     # 9. Lock time: sent when the emulator reports a different one, then quiet.
@@ -363,9 +366,9 @@ def main():
     apps[1]._lock_sent = 0.0
     reader.to(1, proto.HOSTS, bytes(synced))                # now it matches: nothing sent
     assert len(sent) == 1
-    t.refresh()
-    assert t.host_rows[1].text().endswith("locks after 10 min (hypridle)"), t.host_rows[1].text()
-    t.sound.trigger()                                       # untick: sound off
+    w.refresh()
+    assert w.host_widgets[1][2].text().endswith("locks after 10 min (hypridle)"), w.host_widgets[1][2].text()
+    w.sound.click()                                         # untick: sound off
     assert sent[-1].type == proto.SET_SOUND and sent[-1].payload == b"\0"
     print("ok  lock time synced to the emulator, sound toggle")
 
@@ -400,11 +403,39 @@ def main():
     reader.boot, reader.minute = 0xB008, 0
     apps[1].poll_stats()
     assert apps[1].today()["keys"] == 85
-    t.refresh()
-    assert t.today.text() == "Today: 85 keys · 3 clicks · 0 h 05 m active", t.today.text()
-    assert [a.text() for a in t.by_host.actions()] == [
+    w.refresh()
+    assert w.today.text() == "Today: 85 keys · 3 clicks · 0 h 05 m active", w.today.text()
+    assert w.today_hosts.text().splitlines() == [
         "ThinkPad: 51 keys · 2 clicks", "host 2: 14 keys · 1 click", "host 3: 20 keys · 0 clicks"]
+
+    # The desk dropdown: modes and re-link behind one button, disabled mid-change.
+    apps[1].desk = proto.Desk.parse(bytes([1, 3, 2, 0, 0xFF, 1, 1, 2]))   # thinkpad, idle, answering
+    w.refresh()
+    assert w.desk.text() == "Desk: thinkpad mode" and w.mode_actions[1].isChecked()
+    assert w.change.isEnabled()
+    sent.clear()
+    apps[1].link.send = lambda r: sent.append(proto.decode(r))
+    w.mode_actions[0].trigger()
+    assert sent[-1].type == proto.APPLY_MODE and sent[-1].payload == b"\0"
+    w.relink.trigger()
+    assert sent[-1].type == proto.RELINK
+    apps[1].link.send = FakeLink.send.__get__(apps[1].link)
+    apps[1].desk = proto.Desk.parse(bytes([1, 3, 2, proto.JOB_MODE, 0, 1, 1, 2]))
+    w.refresh()
+    assert not w.change.isEnabled() and "switching to work" in w.desk.text()
+    print("ok  Sumi window: desk dropdown")
     print("ok  pedometer: history stored, partial minute refreshed, reboot, tray line")
+
+    # 12. A protocol mismatch is reported once, not on every heartbeat.
+    n0 = len(notes)
+    for _ in range(5):
+        reader.to(0, proto.HELLO_ACK, bytes([3, 0, 4]))
+    assert len(notes) == n0 + 1 and "protocol 3" in notes[-1][2], notes[n0:]
+    apps[0].link.connected.emit(False); apps[0].link.connected.emit(True)
+    reader.to(0, proto.HELLO_ACK, bytes([3, 0, 4]))
+    assert len(notes) == n0 + 2
+    reader.hello(0)
+    print("ok  protocol mismatch: one notification per connection")
     print("all passed")
 
 

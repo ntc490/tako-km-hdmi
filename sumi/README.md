@@ -40,8 +40,7 @@ it's being kept awake while you work elsewhere: in use, kept awake (and why,
 with the last keepalive tap), asleep, off, or not kept awake (and why it left).
 Tick a computer to keep it awake, untick to stop (the same as Hyper+H w on that
 computer). When Tako goes idle the menu says so, with roughly when each
-computer will lock. The tray icon gets a green ring while Tako is keeping this
-computer awake.
+computer will lock.
 
 **Lock time:** Tako keeps a computer awake only until just before it would lock
 on its own, so each Sumi tells Tako how long its computer takes: from hypridle
@@ -79,8 +78,43 @@ python3 -m venv .venv
   sudo udevadm control --reload && sudo udevadm trigger`.
 - **Niri / Waybar:** add `"tray"` to a `modules-*` list in the Waybar config, or
   the icon has nowhere to show (Sumi still works without it).
+- **Clicking the icon** (either button) opens Sumi's window: desk mode, with
+  changes behind its Change ▾ dropdown; keep-awake with checkboxes; clipboard;
+  today's counts; sound; Quit. Esc, clicking elsewhere or clicking the icon
+  again closes it. There's no separate menu. So Niri floats the window under
+  the bar instead of tiling it, add this rule to `~/.config/niri/config.kdl`:
+
+  ```kdl
+  window-rule {
+      match app-id="^sumi$"
+      open-floating true
+      open-focused true
+      default-floating-position x=8 y=8 relative-to="top-right"
+  }
+  ```
+
+  On macOS the same window opens right under the menu-bar icon.
 - **macOS:** works from a venv; the Python process shows a Dock icon until
   there's a proper app bundle.
+
+## Platforms
+
+One codebase and one window for Linux and macOS. What differs is kept in
+small, separate pieces:
+
+| | Linux | macOS |
+|---|---|---|
+| Clipboard | `wl-clipboard` (clipboard.py) | Qt's clipboard |
+| Lock time | hypridle / swayidle (locktime.py) | screen saver, `pmset`, `sysadminctl` |
+| Notifications | `notify-send` (keeps the tray icon still) | Qt |
+| Window placement | the Niri rule above | under the menu-bar icon (popover.py) |
+| Paste chord | from the focused app via `niri msg` (paste.py) | Cmd+V |
+
+The tests (`tests/test_flow.py`) run on Linux. After a change, check on the
+Mac: the window opens under the icon and closes on Esc or a click elsewhere;
+Hyper+C / Hyper+V; `python -m sumi.locktime`. To keep the Mac on a known
+version, install from git rather than copying files: `git pull` from the
+Linux machine over SSH, then `.venv/bin/pip install -e .`.
 
 ## Config (optional)
 

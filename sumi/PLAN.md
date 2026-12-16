@@ -165,6 +165,8 @@ Notes:
 
 ### 4.5 UI
 
+*Built 2026-12-15: any click on the icon toggles the Sumi window (`popover.py`) on Linux and macOS: desk mode (changes behind a Change ▾ dropdown), keep-awake rows with checkboxes, clipboard, today's counts, sound, Quit. The tray menu is gone. Not yet: KM switching from it (§4.3, needs a reader message).*
+
 - **Tray icon** tint shows whether this machine is active or not, and whether the clipboard slot holds something.
 - **Left-click opens a compact popover:**
   - a mode row

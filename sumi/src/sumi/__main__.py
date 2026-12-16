@@ -77,6 +77,7 @@ def main() -> int:
 
     app = QApplication(sys.argv)
     app.setApplicationName("Sumi")
+    app.setDesktopFileName("sumi")          # Wayland app id: the Niri rule for the popover
     app.setQuitOnLastWindowClosed(False)
     quit_on_signals(app)
 
