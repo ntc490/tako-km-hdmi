@@ -7,20 +7,49 @@ import subprocess
 import sys
 
 from PySide6.QtCore import QPointF, Qt
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import QSystemTrayIcon
 
 from . import proto
 
 
-def _icon(connected: bool, has_slot: bool) -> QIcon:
-    """An ink drop: grey when Tako isn't reachable, with a dot when the slot holds text."""
+def dark_panel(config: dict) -> bool:
+    """Is the bar the icon sits on dark? [tray] icon = "light" / "dark" in the
+    config picks the icon outright; otherwise follow the desktop's light/dark
+    setting (on Linux the portal's color-scheme, which Qt doesn't read without a
+    platform theme), and assume a dark bar when nothing says."""
+    choice = config.get("tray", {}).get("icon")
+    if choice in ("light", "dark"):
+        return choice == "light"            # a light icon is for a dark bar
+    if sys.platform == "darwin":
+        return QGuiApplication.styleHints().colorScheme() != Qt.ColorScheme.Light
+    try:
+        out = subprocess.run(
+            ["busctl", "--user", "call", "org.freedesktop.portal.Desktop",
+             "/org/freedesktop/portal/desktop", "org.freedesktop.portal.Settings", "ReadOne",
+             "ss", "org.freedesktop.appearance", "color-scheme"],
+            capture_output=True, text=True, timeout=2).stdout.split()
+        if out[:2] == ["v", "u"]:
+            return out[2] != "2"            # 1 = prefer dark, 2 = prefer light, 0 = no preference
+    except (OSError, subprocess.SubprocessError, IndexError):
+        pass
+    return True
+
+
+def _icon(connected: bool, has_slot: bool, dark: bool = True) -> QIcon:
+    """An ink drop, light on a dark bar and dark on a light one; dimmed when Tako
+    isn't reachable, with a dot when the slot holds text."""
     pm = QPixmap(64, 64)
     pm.fill(Qt.transparent)
     p = QPainter(pm)
     p.setRenderHint(QPainter.Antialiasing)
     p.setPen(Qt.NoPen)
-    p.setBrush(QColor("#2b2b38") if connected else QColor("#9a9aa2"))
+    if dark:
+        ink = QColor("#e6e8ee") if connected else QColor("#6b6f78")
+    else:
+        ink = QColor("#2b2b38") if connected else QColor("#9a9aa2")
+    p.setBrush(ink)
     p.drawEllipse(10, 18, 44, 44)
     p.drawPolygon([QPointF(32, 2), QPointF(14, 32), QPointF(50, 32)])
     if has_slot:
@@ -148,6 +177,7 @@ class Tray:
     def __init__(self, sumi):
         from .popover import Popover
         self.sumi = sumi
+        self.dark = dark_panel(sumi.config)     # read once: restart Sumi after a theme change
         self.icon = QSystemTrayIcon()
         self.popover = Popover(sumi, self.icon)
         # No context menu: on Linux Waybar then sends a right-click to us
@@ -181,5 +211,5 @@ class Tray:
     def refresh(self):
         s = self.sumi
         slot = s.slot if s.slot and not s.slot.empty else None
-        self.icon.setIcon(_icon(s.connected and s.host is not None, bool(slot)))
+        self.icon.setIcon(_icon(s.connected and s.host is not None, bool(slot), self.dark))
         self.icon.setToolTip(f"Sumi — {status_text(s)}")

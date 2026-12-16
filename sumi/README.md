@@ -155,6 +155,9 @@ per connection when its protocol doesn't match the reader's.
 [keep_awake]
 lock_minutes = 10          # only if detection below gets it wrong
 
+[tray]
+icon = "light"             # or "dark"; default follows the desktop's light/dark setting
+
 [paste]                    # Linux: focused app id -> paste chord
 "org.kde.konsole" = "ctrl+shift+v"
 ```
