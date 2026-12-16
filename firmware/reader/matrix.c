@@ -42,6 +42,7 @@
 #define QUERY_MS       1500       // longest wait for a query's first line
 #define QUIET_MS       300        // a query is over after this long without a line
 #define RELINK_PARK_MS 6000       // slow park: a quick one wedges the MacBook
+#define PROBE_MS       5000       // not answering: ask again this often
 
 // ---- the desk --------------------------------------------------------------
 // Host N (emulator address N-1, Hyper+H N) is on matrix input N.
@@ -122,7 +123,10 @@ static int      n_steps, cur = -1;          // cur < 0: no job
 static bool     step_started, step_got_line;
 static uint32_t step_deadline, step_last_line, job_t0;
 static int      job_mode = -1;              // MODE_* for a mode job, -1 otherwise
-static bool     job_is_boot;
+static bool     job_is_boot;                // startup query or probe: silent, and a request preempts it
+static int      retried = -1;               // step already retried in this job
+static uint32_t next_probe;                 // when to ask a silent matrix again
+static bool     down_logged;                // "not answering" logged once, not every probe
 static uint8_t  last_result;                // 0 none, 1 ok, 2 error
 static bool     answering;                  // last query got a reply
 static uint8_t  relink_back;                // input to route back to out1
@@ -179,7 +183,10 @@ static void job_end(bool ok, const char *why, uint32_t now) {
     }
     if (ok) LOG("[mx] %s done in %lu ms\n", job_mode >= 0 ? modes[job_mode].name :
                 job_is_boot ? "startup" : "relink", (unsigned long)(now - job_t0));
-    else    LOG("[mx] FAILED: %s\n", why);
+    else if (!job_is_boot || !down_logged) LOG("[mx] FAILED: %s\n", why);
+    if (ok) down_logged = false;
+    else if (job_is_boot) down_logged = true;
+    next_probe = now + PROBE_MS;
     if (!job_is_boot) last_result = ok ? 1 : 2;
     cur = -1;
     job_mode = -1;
@@ -190,12 +197,22 @@ static void job_end(bool ok, const char *why, uint32_t now) {
 static bool job_start(uint32_t now) {
     cur = 0;
     step_started = false;
+    retried = -1;
     job_t0 = now;
     if (!job_is_boot) tako_desk_changed();
     return true;
 }
 
-static bool busy(void) { return cur >= 0; }
+// A startup query or probe gives way to a real request: nobody is waiting on
+// it, and the request reads the same state first anyway.
+static bool busy(void) {
+    if (cur >= 0 && job_is_boot) {
+        LOG("[mx] probe dropped for a request\n");
+        cur = -1;
+        job_is_boot = false;
+    }
+    return cur >= 0;
+}
 
 void matrix_status(matrix_status_t *st) {
     st->mode = (int8_t)matrix_current_mode();
@@ -318,8 +335,30 @@ static void poll_rx(uint32_t now) {
 }
 
 // ---- the step runner -------------------------------------------------------------
+// Ask again, once per step. The first command after the matrix powers up can
+// land on junk in its input buffer; that line's CR/LF clears it, so the second
+// try gets through.
+static bool retry(uint32_t now) {
+    (void)now;
+    if (retried == cur) return false;
+    LOG("[mx] no good answer to \"%s\"; asking again\n", steps[cur].cmd);
+    retried = cur;
+    step_started = false;
+    return true;
+}
+
+static void probe(uint32_t now) {
+    n_steps = 0;
+    add_step(ST_QUERY_MP, "GET MP all", 0);
+    job_is_boot = true;
+    job_start(now);
+}
+
 void matrix_task(uint32_t now) {
     poll_rx(now);
+    // Not answering (it was still booting when Tako started, or it's off):
+    // keep asking, so it comes back on its own, and Sumi sees it.
+    if (cur < 0 && !answering && (int32_t)(now - next_probe) >= 0) probe(now);
     if (cur < 0) return;
     if (cur >= n_steps) { job_end(true, NULL, now); return; }
 
@@ -360,6 +399,7 @@ void matrix_task(uint32_t now) {
     case ST_QUERY_EDID:
         if (step_got_line && (int32_t)(now - step_last_line) >= QUIET_MS) {
             if (s->kind == ST_QUERY_MP && (!route[1] || !route[2])) {
+                if (retry(now)) return;
                 job_end(false, "incomplete GET MP reply", now);
                 return;
             }
@@ -368,6 +408,7 @@ void matrix_task(uint32_t now) {
                     matrix_mode_name(matrix_current_mode()));
             cur++; step_started = false;
         } else if (!step_got_line && (int32_t)(now - step_deadline) >= 0) {
+            if (retry(now)) return;
             answering = false;
             job_end(false, "matrix not answering (cable, power, MAX3232?)", now);
         }

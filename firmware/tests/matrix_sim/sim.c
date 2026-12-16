@@ -16,6 +16,9 @@
 
 uint32_t sim_now; uart_inst_t sim_uart; irq_handler_t sim_isr;
 static int mroute[3], skip_echo; static char medid[5];
+// mx_off: powered down, commands vanish but leave junk in its buffer; the next
+// command then fails (junk_reply: with an error line, else silently).
+static int mx_off, junk, junk_reply, cmds;
 static char txline[64]; static int txlen;
 static char rxq[4096]; static int rxh, rxt;
 static struct { uint32_t at; char s[64]; } pend[32]; static int npend;
@@ -28,6 +31,9 @@ static void reply(uint32_t delay, const char *s) { pend[npend].at = sim_now + de
 
 static void command(const char *c) {
     char buf[64]; int in, out; char p;
+    cmds++;
+    if (mx_off) { junk = 1; return; }
+    if (junk) { junk = 0; if (junk_reply) reply(50, "Command error"); return; }
     if (!strcmp(c, "GET VER")) reply(50, "MX0402_N210_B60 V1.0.2");
     else if (!strcmp(c, "GET MP all")) { for (int o = 1; o <= 2; o++) { snprintf(buf, 64, "MP in%d out%d", mroute[o], o); reply(80, buf); } }
     else if (!strcmp(c, "GET EDID all")) { for (int i = 1; i <= 4; i++) { snprintf(buf, 64, "EDID in%d %c", i, medid[i]); reply(80, buf); } }
@@ -123,6 +129,38 @@ int main(void) {
         printf("%s %-58s got %d\n", got == nb[i].want ? "ok  " : "FAIL", nb[i].what, got);
         if (got != nb[i].want) fails++;
     }
+    // the matrix powered down: not answering, probed every 5 s, back on its own
+    // when it powers up; the first command after power-up is lost to junk.
+    for (int jr = 0; jr <= 1; jr++) {
+        set_state(1, 2, "2322"); mx_off = 1; junk_reply = jr; desk_events = 0;
+        matrix_relink(); run(20000);
+        matrix_status(&st);
+        int down = !st.answering && st.mode == -2;
+        mx_off = 0; run(12000);
+        matrix_status(&st);
+        int back = st.answering && st.mode == 0 && st.job == 0;
+        printf("%s matrix off -> not answering (%d), probes bring it back (%d)%s\n",
+               down && back ? "ok  " : "FAIL", down, back, jr ? ", junk answered with an error" : ", junk silent");
+        if (!(down && back)) fails++;
+    }
+    // first request after power-up: a retry gets it through
+    for (int jr = 0; jr <= 1; jr++) {
+        set_state(1, 2, "2322"); junk = 1; junk_reply = jr; nsent = 0; switched = -1;
+        matrix_apply_mode(1); run(10000);
+        matrix_status(&st);
+        int ok = st.mode == 1 && st.last_result == 1 && switched == 2;
+        printf("%s first command after power-up is retried (%s)\n", ok ? "ok  " : "FAIL", jr ? "error line" : "silent");
+        if (!ok) fails++;
+    }
+    // a request preempts a probe in flight: call it the moment a probe has asked
+    set_state(1, 2, "2322"); mx_off = 1; matrix_relink(); run(12000);
+    int c0 = cmds;
+    for (int t = 0; t < 6000 && cmds == c0; t++) run(1);
+    mx_off = 0; junk = 0;
+    int took = cmds > c0 && matrix_apply_mode(2);
+    run(10000); matrix_status(&st);
+    printf("%s a request isn't refused while a probe runs (mode now %d)\n", took && st.mode == 2 ? "ok  " : "FAIL", st.mode);
+    if (!(took && st.mode == 2)) fails++;
     printf(fails ? "%d FAILED\n" : "all passed\n", fails);
     return fails != 0;
 }
