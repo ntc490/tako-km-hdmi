@@ -9,6 +9,7 @@ dependencies = ["PySide6>=6.6", "hidapi>=0.14"]
 
 [project.scripts]
 sumi = "sumi.__main__:main"
+sumi-stats = "sumi.report:main"
 
 [build-system]
 requires = ["setuptools>=68"]

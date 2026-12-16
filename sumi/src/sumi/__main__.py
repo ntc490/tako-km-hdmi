@@ -16,28 +16,14 @@ import signal
 import socket
 import sys
 import threading
-import tomllib
-from pathlib import Path
 
 from PySide6.QtCore import QSocketNotifier
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
 from .app import Sumi
+from .config import load_config
 from .link import HidLink
 from .tray import Tray
-
-CONFIG = Path.home() / ".config" / "sumi" / "config.toml"
-
-
-def load_config() -> dict:
-    try:
-        return tomllib.loads(CONFIG.read_text())
-    except FileNotFoundError:
-        return {}
-    except tomllib.TOMLDecodeError as e:
-        logging.warning("ignoring %s: %s", CONFIG, e)
-        return {}
-
 
 def quit_on_signals(app) -> None:
     """Ctrl+C / SIGTERM quit cleanly; a second one, or a hung shutdown, exits hard.

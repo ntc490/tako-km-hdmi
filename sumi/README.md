@@ -53,11 +53,29 @@ Check what Sumi detects with `python -m sumi.locktime`.
 computer (counts only, never which keys) and keeps the last 24 hours. Sumi
 fetches them once a minute and keeps the history in
 `~/.local/share/sumi/pedometer.db` (macOS: `~/Library/Application Support/Sumi`).
-The menu shows today's keys, clicks and active time, with a breakdown by
-computer; `python -m sumi.pedometer` prints the last 7 days. Each Sumi records
-the whole desk, so any computer that was running Sumi has the full picture.
+The window shows today's keys, clicks and active time, with a breakdown by
+computer. Each Sumi records the whole desk, so any computer that was running
+Sumi has the full picture.
 
-**Sound:** "Sound on Tako" in the menu turns the reader's beeps on and off, the
+`sumi-stats` reports on the history (Sumi needn't be running; plain text, so it
+works over SSH too):
+
+```sh
+sumi-stats                  # today, hour by hour, vs. yesterday and the last 7 days
+sumi-stats week             # this week day by day, vs. the weeks before
+sumi-stats month            # this month week by week, vs. the months before
+sumi-stats year             # this year month by month
+sumi-stats week --ago 1     # last week (any view; 2 = the one before ...)
+sumi-stats --hosts          # add the split by computer
+sumi-stats --bars active    # bars for active time (or clicks) instead of keys
+sumi-stats --tui            # browse: d/w/m/y, ←/→ older/newer, h, b, q
+```
+
+Weeks, months and years compare per day, so a period still in progress is
+compared fairly. Stretches Sumi never saw (no Sumi running for over a day, or
+the reader restarted before a fetch) show as "no data", not zero.
+
+**Sound:** "Sound on Tako" in the window turns the reader's beeps on and off, the
 same as Hyper+H s.
 
 The design and the rest of the roadmap: [PLAN.md](PLAN.md).

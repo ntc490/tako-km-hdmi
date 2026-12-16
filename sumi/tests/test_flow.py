@@ -436,7 +436,45 @@ def main():
     assert len(notes) == n0 + 2
     reader.hello(0)
     print("ok  protocol mismatch: one notification per connection")
+
+    # 13. The pedometer report: buckets, "no data" outside what Sumi saw,
+    #     per-day comparison, the host split.
+    test_report()
     print("all passed")
+
+
+def test_report():
+    import datetime as dt
+    from sumi import report
+    from sumi.pedometer import Pedometer
+    ped = Pedometer(os.path.join(tempfile.mkdtemp(prefix="sumi-report-"), "p.db"))
+    wed = dt.datetime(2026, 12, 16, 12, 0)                  # a Wednesday, noon
+    now = wed.timestamp()
+    mon = dt.datetime(2026, 12, 14).timestamp()
+    # Sumi saw Monday 00:00 to now (one boot); last week is unseen.
+    ped.db.execute("INSERT INTO boots VALUES (1, ?)", (mon,))
+    ped.db.execute("INSERT INTO seen VALUES (1, 0, ?)", (int((now - mon) / 60),))
+    rows = [(1, 9 * 60 + i, 0, 10, 1, mon + (9 * 60 + i) * 60) for i in range(30)]       # Mon 09:00
+    rows += [(1, 1440 + 600 + i, 1, 20, 0, mon + (1440 + 600 + i) * 60) for i in range(10)]  # Tue 10:00
+    ped.db.executemany("INSERT INTO minutes VALUES (?, ?, ?, ?, ?, ?)", rows)
+    ped.db.commit()
+    cfg = {"hosts": {"1": "work MacBook"}}
+    week = report.render(ped, "week", hosts=True, config=cfg, now=now, ascii_only=True)
+    text = "\n".join(week)
+    assert week[0] == "This week (from Mon 14 Dec)", week[0]
+    mon_row = next(x for x in week if x.startswith("Mon 14 Dec"))
+    assert "300" in mon_row and "0 h 30 m" in mon_row and "#" in mon_row, mon_row
+    assert next(x for x in week if x.startswith("Thu 17 Dec")) == "Thu 17 Dec"   # future: blank
+    wed_row = next(x for x in week if x.startswith("Wed 16 Dec"))
+    assert wed_row.endswith("0 h 00 m"), wed_row                                # seen, idle
+    assert "per day (3 days)" in text and "Week before" in text
+    assert next(x for x in week if x.startswith("Week before")).endswith("no data")
+    assert "work MacBook" in text and "host 2" in text
+    day = report.render(ped, "day", ago=2, now=now, ascii_only=True)
+    assert day[0] == "Monday 14 December 2026" and any(x.startswith("09:00") for x in day), day
+    unseen = report.render(ped, "day", ago=9, now=now)
+    assert "  no data" in unseen, unseen
+    print("ok  pedometer report: buckets, no data, per-day compare, hosts")
 
 
 if __name__ == "__main__":

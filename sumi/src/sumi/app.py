@@ -16,6 +16,7 @@ import zlib
 from PySide6.QtCore import QObject, QTimer, Signal
 
 from . import clipboard, locktime, paste, pedometer, proto
+from .config import host_name
 
 log = logging.getLogger(__name__)
 
@@ -68,7 +69,7 @@ class Sumi(QObject):
     def host_name(self, index: int | None) -> str:
         if index is None:
             return "?"
-        return self.config.get("hosts", {}).get(str(index + 1), f"host {index + 1}")
+        return host_name(self.config, index)
 
     def slot_age_s(self) -> int:
         return self.slot.age_s + int(time.monotonic() - self.slot_rx) if self.slot else 0
