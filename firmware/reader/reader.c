@@ -887,11 +887,12 @@ static void hk_command(uint8_t key) {
         LOG("[hk] sound %s\n", sound_enabled() ? "on" : "off");
         break;
     default:
-        if (key >= HID_KEY_1 && key <= HID_KEY_9 && key - HID_KEY_1 < N_HOSTS)
-            switch_to_host(key - HID_KEY_1);
-        else
+        if (key >= HID_KEY_1 && key <= HID_KEY_9 && key - HID_KEY_1 < N_HOSTS) {
+            switch_to_host(key - HID_KEY_1);             // plays the host's Morse
+        } else {
             LOG("[hk] cancel (key %02X)\n", key);                 // Esc or unknown
-        sound_play(SND_NOPE, 0);
+            sound_play(SND_NOPE, 0);
+        }
         break;
     }
 }
@@ -924,6 +925,20 @@ static void clip_chord(bool copy, uint32_t now) {
     paste_deadline = now + PASTE_WINDOW_MS;
 }
 
+// The prefix waits HK_TIMEOUT_MS for its command. hotkey_consume only sees
+// key reports, so with no keys pressed nothing would ever end the wait: check
+// it from the loop as well.
+static void hk_task(uint32_t now) {
+    if (hk_state != HK_PREFIX_UP && hk_state != HK_AWAIT_CMD) return;
+    if ((int32_t)(now - hk_deadline) < 0) return;
+    LOG("[hk] timeout\n");
+    sound_play(SND_NOPE, 0);
+    hk_mode_menu = false;
+    // Still holding the H (or M)? Swallow it until everything is up, so it
+    // doesn't reach the host as a stray letter.
+    hk_state = hk_state == HK_PREFIX_UP ? HK_DRAIN : HK_IDLE;
+}
+
 // Returns true if this report was consumed by the hotkey machinery (swallow).
 static bool hotkey_consume(const uint8_t *r, uint8_t len, uint32_t now) {
     if (len < 8) return false;                      // not a boot report; forward as-is
@@ -935,6 +950,7 @@ static bool hotkey_consume(const uint8_t *r, uint8_t len, uint32_t now) {
             hk_state = HK_PREFIX_UP;
             hk_deadline = now + HK_TIMEOUT_MS;
             LOG("[hk] prefix\n");
+            sound_play(SND_PREFIX, 0);              // ready for a command
             return true;
         }
         // Hyper+C / Hyper+V: clipboard, if the active host runs Sumi. Without
@@ -1220,6 +1236,7 @@ static void app_loop(void) {
         inject_task(now);
         typeout_task(now);
         matrix_task(now);
+        hk_task(now);
         sound_task(now);
         history_task();
         hosts_task(now);

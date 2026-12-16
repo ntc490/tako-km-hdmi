@@ -16,6 +16,7 @@ enum {
     SND_COPY_OK,       // Hyper+C stored: a tick
     SND_COPY_FAIL,     // Hyper+C failed: a buzz
     SND_SOUND_ON,      // sound just turned on
+    SND_PREFIX,        // Hyper+H pressed, waiting for a command: a short low tick
 };
 
 void sound_init(void);                 // PWM on SOUND_PIN, silent
