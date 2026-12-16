@@ -112,9 +112,17 @@ small, separate pieces:
 
 The tests (`tests/test_flow.py`) run on Linux. After a change, check on the
 Mac: the window opens under the icon and closes on Esc or a click elsewhere;
-Hyper+C / Hyper+V; `python -m sumi.locktime`. To keep the Mac on a known
-version, install from git rather than copying files: `git pull` from the
-Linux machine over SSH, then `.venv/bin/pip install -e .`.
+Hyper+C / Hyper+V; `python -m sumi.locktime`.
+
+### Updating
+
+Every computer runs Sumi from its own git checkout. The install above is
+editable (`pip install -e .` points the venv at `src/`), so updating is just
+`git pull` and restarting Sumi, on any platform. Run `.venv/bin/pip install -e .`
+again only when `pyproject.toml` gains a dependency or a command; rebuild the
+venv if Python itself is upgraded under it. On Linux, copy the udev rule again
+if `platform/70-tako-sumi.rules` changes. Firmware is separate: Sumi warns once
+per connection when its protocol doesn't match the reader's.
 
 ## Config (optional)
 
