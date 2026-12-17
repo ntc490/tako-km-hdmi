@@ -167,6 +167,9 @@ typedef struct {
 
 static hid_itf_t hid_itf[CFG_TUH_DEVICE_MAX + 1][CFG_TUH_HID];
 
+static volatile uint32_t empty_reports;     // core1 counts, core0 logs (empty_task)
+static volatile uint8_t  empty_dev, empty_inst;
+
 static hid_itf_t *itf_slot(uint8_t dev, uint8_t inst) {
     if (dev > CFG_TUH_DEVICE_MAX || inst >= CFG_TUH_HID) return NULL;
     return &hid_itf[dev][inst];
@@ -192,8 +195,14 @@ static uint32_t  last_tick_ms  = 0;
 static volatile int mounted_count = 0;   // HID interfaces we're listening to (for the LED)
 
 // ----------------------------------------------------------------------- bus --
+static uint8_t host_kbd[N_HOSTS][TAKO_KBD_LEN];    // last keyboard report each host got
+
 static void bus_send(uint8_t addr, uint8_t type, const uint8_t *payload, uint8_t len) {
     if (len > TAKO_MAX_PAYLOAD) len = TAKO_MAX_PAYLOAD;
+    if (type == TAKO_MSG_KBD && addr < N_HOSTS) {
+        memset(host_kbd[addr], 0, TAKO_KBD_LEN);
+        memcpy(host_kbd[addr], payload, len < TAKO_KBD_LEN ? len : TAKO_KBD_LEN);
+    }
     uint8_t f[4 + TAKO_MAX_PAYLOAD + 1];
     f[0] = TAKO_START;
     f[1] = addr;
@@ -232,6 +241,7 @@ static void switch_to_host(int k) {
     LOG("[hk] switch host %d -> %d\n", active_host + 1, k + 1);
     last_host = active_host;
     active_host = k;
+    memset(host_kbd[k], 0xFF, TAKO_KBD_LEN);  // unknown: the first report always goes through
     send_tick();   // tell emulators who's selected now — don't wait for the periodic tick
     desk_dirty = true;                       // and the apps (send_desk is defined later)
     // KM only. HDMI matrix routing is a separate, user-driven hotkey (future).
@@ -1132,6 +1142,10 @@ static void handle_report(const evt_t *ev, uint32_t now) {
         bool consumed = hotkey_consume(k, n, now);
         stats_key_report(active_host, k, !consumed);   // after the hotkey: chords don't count
         if (consumed) return;
+        // Only changes: a keyboard that repeats its state (idle rate, RGB/QMK
+        // boards) shouldn't reach the host as a stream of "input" that keeps it
+        // awake. The host already holds this state.
+        if (n == TAKO_KBD_LEN && !memcmp(k, host_kbd[active_host], TAKO_KBD_LEN)) return;
         bus_send((uint8_t)active_host, TAKO_MSG_KBD, k, n);
     } else if (ev->src == SRC_MOUSE) {
         uint8_t m[TAKO_MOUSE_LEN];
@@ -1226,6 +1240,18 @@ static void trace_drain(void) {
 static inline void trace_drain(void) {}
 #endif
 
+// Empty reports (see tuh_hid_report_received_cb): say so every 10 s while they
+// come, so the state that used to need a replug shows in the log.
+static void empty_task(uint32_t now) {
+    static uint32_t last_ms, last_n;
+    if ((uint32_t)(now - last_ms) < 10000) return;
+    last_ms = now;
+    uint32_t n = empty_reports;
+    if (n != last_n) LOG("[usb] dropped %lu empty reports in 10 s (last: dev %u itf %u)\n",
+                         (unsigned long)(n - last_n), empty_dev, empty_inst);
+    last_n = n;
+}
+
 static void app_loop(void) {
     for (;;) {
         uint32_t now = to_ms_since_boot(get_absolute_time());
@@ -1240,6 +1266,7 @@ static void app_loop(void) {
         typeout_task(now);
         matrix_task(now);
         hk_task(now);
+        empty_task(now);
         sound_task(now);
         history_task();
         hosts_task(now);
@@ -1373,6 +1400,17 @@ void tuh_hid_umount_cb(uint8_t dev, uint8_t inst) {
 void tuh_hid_report_received_cb(uint8_t dev, uint8_t inst,
                                 uint8_t const *report, uint16_t len) {
     hid_itf_t *slot = itf_slot(dev, inst);
+    // A report with no data (or just its ID). Seen streaming from every device
+    // at once, every poll, until a replug: padded out, each one read as "all
+    // keys / buttons released", which doubled fast-typed letters and kept the
+    // hosts awake. Count them for the log, and drop them.
+    if (slot && slot->src != SRC_IGNORE && len <= (slot->has_report_id ? 1u : 0u)) {
+        empty_reports++;
+        empty_dev = dev;
+        empty_inst = inst;
+        tuh_hid_receive_report(dev, inst);
+        return;
+    }
     if (slot && slot->src != SRC_IGNORE) {
         evt_t ev = { .ev = EV_REPORT, .src = slot->src, .dev = dev, .inst = inst,
                      .has_report_id = slot->has_report_id };
