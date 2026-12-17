@@ -126,6 +126,7 @@ small, separate pieces:
 | Lock time | hypridle / swayidle (locktime.py) | screen saver, `pmset`, `sysadminctl` |
 | Notifications | `notify-send` (keeps the tray icon still) | Qt |
 | Window placement | the Niri rule above | under the menu-bar icon (popover.py) |
+| Light / dark | the xdg portal's color-scheme, via Qt's `xdgdesktopportal` theme (theme.py) | native |
 | Paste chord | from the focused app via `niri msg` (paste.py) | Cmd+V |
 
 The tests (`tests/test_flow.py`) run on Linux. After a change, check on the
@@ -154,6 +155,9 @@ per connection when its protocol doesn't match the reader's.
 
 [keep_awake]
 lock_minutes = 10          # only if detection below gets it wrong
+
+[appearance]
+theme = "dark"             # or "light"; default: follow the system, live
 
 [tray]
 icon = "light"             # or "dark"; default follows the desktop's light/dark setting

@@ -11,30 +11,17 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import QSystemTrayIcon
 
-from . import proto
+from . import proto, theme
 
 
 def dark_panel(config: dict) -> bool:
-    """Is the bar the icon sits on dark? [tray] icon = "light" / "dark" in the
-    config picks the icon outright; otherwise follow the desktop's light/dark
-    setting (on Linux the portal's color-scheme, which Qt doesn't read without a
-    platform theme), and assume a dark bar when nothing says."""
+    """Is the bar the icon sits on dark? [tray] icon = "light" / "dark" picks the
+    icon outright; otherwise follow the system's scheme (theme.py), not Sumi's
+    [appearance] override: the bar belongs to the desktop, not to Sumi."""
     choice = config.get("tray", {}).get("icon")
     if choice in ("light", "dark"):
         return choice == "light"            # a light icon is for a dark bar
-    if sys.platform == "darwin":
-        return QGuiApplication.styleHints().colorScheme() != Qt.ColorScheme.Light
-    try:
-        out = subprocess.run(
-            ["busctl", "--user", "call", "org.freedesktop.portal.Desktop",
-             "/org/freedesktop/portal/desktop", "org.freedesktop.portal.Settings", "ReadOne",
-             "ss", "org.freedesktop.appearance", "color-scheme"],
-            capture_output=True, text=True, timeout=2).stdout.split()
-        if out[:2] == ["v", "u"]:
-            return out[2] != "2"            # 1 = prefer dark, 2 = prefer light, 0 = no preference
-    except (OSError, subprocess.SubprocessError, IndexError):
-        pass
-    return True
+    return theme.is_dark({})
 
 
 def _icon(connected: bool, has_slot: bool, dark: bool = True) -> QIcon:
@@ -177,7 +164,8 @@ class Tray:
     def __init__(self, sumi):
         from .popover import Popover
         self.sumi = sumi
-        self.dark = dark_panel(sumi.config)     # read once: restart Sumi after a theme change
+        self.dark = dark_panel(sumi.config)
+        QGuiApplication.styleHints().colorSchemeChanged.connect(self._scheme_changed)
         self.icon = QSystemTrayIcon()
         self.popover = Popover(sumi, self.icon)
         # No context menu: on Linux Waybar then sends a right-click to us
@@ -207,6 +195,10 @@ class Tray:
             except OSError:
                 pass
         self.icon.showMessage(title, text, QSystemTrayIcon.Information, 4000)
+
+    def _scheme_changed(self, *_):
+        self.dark = dark_panel(self.sumi.config)
+        self.refresh()
 
     def refresh(self):
         s = self.sumi

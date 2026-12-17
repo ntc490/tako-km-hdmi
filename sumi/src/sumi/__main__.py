@@ -20,6 +20,7 @@ import threading
 from PySide6.QtCore import QSocketNotifier
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
+from . import theme
 from .app import Sumi
 from .config import load_config
 from .link import HidLink
@@ -61,7 +62,14 @@ def main() -> int:
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
                         format="%(asctime)s %(name)s: %(message)s", datefmt="%H:%M:%S")
 
+    config = load_config()
+    if sys.platform.startswith("linux"):
+        # Qt only reads the desktop's dark/light setting (the portal's
+        # color-scheme) through this theme plugin, which compositors like Niri
+        # don't select. With it, Sumi follows the system, live.
+        os.environ.setdefault("QT_QPA_PLATFORMTHEME", "xdgdesktopportal")
     app = QApplication(sys.argv)
+    theme.apply(app, config)
     app.setApplicationName("Sumi")
     app.setDesktopFileName("sumi")          # Wayland app id: the Niri rule for the popover
     app.setQuitOnLastWindowClosed(False)
@@ -72,7 +80,7 @@ def main() -> int:
                         "running without an icon")
 
     link = HidLink()
-    sumi = Sumi(link, load_config())
+    sumi = Sumi(link, config)
     tray = Tray(sumi)  # noqa: F841 (kept alive)
     link.start()
     app.aboutToQuit.connect(link.stop)
