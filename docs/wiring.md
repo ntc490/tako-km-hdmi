@@ -17,11 +17,11 @@ pins.
   ╔═════════════════════════ READER PICO ═════════════════════════╗
   ║  native USB connector ─► pin 40 VBUS ═══════╗  ← this node IS  ║
   ║                                             ║    the 5 V RAIL  ║
-  ║   TWO soldered USB-A HOST SOCKETS (no hub): ║                  ║
-  ║   port0 (keyboard): D+→GP0(pin1) D−→GP1(pin2)║                  ║
-  ║   port1 (trackball):D+→GP2(pin4) D−→GP3(pin5)║                  ║
-  ║      both VBUS ◄═════════════════════════════╣ 5V              ║
-  ║      both GND  ──────────────► GND (pin 38) ──╫──╗ COMMON GND    ║
+  ║   ONE soldered USB-A HOST SOCKET (+ hub):   ║                  ║
+  ║   port0: D+→GP0(pin1) D−→GP1(pin2)           ║                  ║
+  ║   [optional port1: D+→GP2(pin4) D−→GP3(pin5)]║                  ║
+  ║      VBUS ◄══════════════════════════════════╣ 5V              ║
+  ║      GND  ───────────────────► GND (pin 38) ──╫──╗ COMMON GND    ║
   ║                                             ║  ║               ║
   ║   GP8 (pin 11) ── BUS TX ────────────────────╫──╫──╗           ║
   ║   GP25 = LED (live)                          ║  ║  ║           ║
@@ -40,26 +40,28 @@ pins.
         ▼               ▼               ▼               ▼
     Computer 1      Computer 2      Computer 3        spare
 
-  Two direct host ports (the design target — avoids depending on a hub, which
-  proved unreliable with Pico-PIO-USB):
-      USB-A port0 (GP0/GP1) ─► Kubocho keyboard    ← built
-      USB-A port1 (GP2/GP3) ─► Ploopy trackball    ← not yet soldered
+  One host port; keyboard, mouse and any wireless receiver share it through a
+  USB hub (hubs work; several tested):
+      USB-A port0 (GP0/GP1) ─► hub ─► keyboard, mouse, receiver   ← built
+      USB-A port1 (GP2/GP3)        optional second socket (USE_SECOND_PORT)
 ```
 
 ## Reader node
 
-Two USB connectors on the Pico: the **native** one (power in / flashing) and
-**two soldered USB-A host sockets** (one per device — no hub).
+Two kinds of USB connector: the Pico's **native** one (power in / flashing) and
+**one soldered USB-A host socket**. Keyboard and mouse share it through a hub, or
+plug in directly if there's only one device. A second socket on GP2/GP3 is
+optional (`USE_SECOND_PORT` in the reader firmware).
 
 ```
   charger ─► [native USB] ─► pin 40 VBUS ──┬── 5 V RAIL (out to emulators)
-                                           ├── both USB-A sockets' VBUS (powers devices)
+                                           ├── USB-A socket VBUS (powers the hub/devices)
                                            └── (onboard D1 → VSYS: reader self-powers)
 
   USB-A socket        D+ (grn)→     D− (wht)→   VBUS(red)→   GND(blk)→
   ─────────────       ──────────    ─────────   ──────────   ─────────
-  port0 (keyboard)    GP0 (pin 1)   GP1 (pin2)  pin40 (5V)   pin38
-  port1 (trackball)   GP2 (pin 4)   GP3 (pin5)  pin40 (5V)   pin38
+  port0               GP0 (pin 1)   GP1 (pin2)  pin40 (5V)   pin38
+  port1 (optional)    GP2 (pin 4)   GP3 (pin5)  pin40 (5V)   pin38
                       ↑ D+ on the LOWER GPIO of each pair — swapping = no enumerate
 
   GP8  (pin 11)  →  BUS TX  → every emulator's GP1

@@ -3,8 +3,8 @@
 ## System architecture
 
 ```
-   real keyboard (Kubocho, QMK) ──► port0 (GP0/GP1) ┐
-   real trackball (Ploopy Adept) ─► port1 (GP2/GP3) ┴► [ READER Pico ]
+   real keyboard  ─┐
+   real trackball ─┴► USB hub ──► port0 (GP0/GP1) ───► [ READER Pico ]
                                                     │  │
                                     UART bus (1 wire)│  │ UART0 → MAX3232 → HDMI matrix (RS-232)
                                      reader TX → all │  │
@@ -110,9 +110,9 @@ Host on/asleep/off state is learned in firmware from TinyUSB bus callbacks
    │  READER PICO       │  │                                    │
    │   pin 39 VSYS ◄────┘  │   pin 38 GND ◄─┘                   │
    │                                                            │
-   │   PIO-USB port0: GP0(D+)/GP1(D−) ─► USB-A ─► Kubocho kbd    │
-   │   PIO-USB port1: GP2(D+)/GP3(D−) ─► USB-A ─► Ploopy ball    │
-   │        (both sockets VBUS=+5V, GND — NO hub)                │
+   │   PIO-USB port0: GP0(D+)/GP1(D−) ─► USB-A ─► hub ─► kbd+mouse│
+   │   [optional port1: GP2(D+)/GP3(D−) ─► second USB-A]         │
+   │        (socket VBUS=+5V, GND)                               │
    │                                                            │
    │   UART1 TX  GP8 ─────────────► ALL emulator RX (bus)        │
    │   [UART1 RX GP9 reserved: future open-drain return in]      │
@@ -131,8 +131,8 @@ Host on/asleep/off state is learned in firmware from TinyUSB bus callbacks
 | Pico pin | Net | Function |
 |---|---|---|
 | 39 VSYS / 38 GND | external 5 V / common GND | power |
-| GP0 / GP1 | PIO-USB port0 D+/D− → keyboard | USB **host** |
-| GP2 / GP3 | PIO-USB port1 D+/D− → trackball | USB **host** |
+| GP0 / GP1 | PIO-USB port0 D+/D− → USB-A (hub, or one device) | USB **host** |
+| GP2 / GP3 | PIO-USB port1 D+/D− → optional second USB-A | USB **host** (off by default) |
 | GP8 | UART1 TX → emulator bus | bus master out |
 | GP9 | — | *reserved* future return in |
 | GP12 / GP13 | UART0 TX/RX ↔ MAX3232 | matrix RS-232 |
@@ -140,10 +140,12 @@ Host on/asleep/off state is learned in firmware from TinyUSB bus callbacks
 | 3V3 (pin 36) | MAX3232 VCC | shifter logic supply |
 | GP25 | onboard LED | status |
 
-**USB allocation:** two PIO-USB **root ports** — keyboard on GP0/GP1, trackball
-on GP2/GP3 (`pio_usb_host_add_port()`, `PIO_USB_ROOT_PORT_CNT` = 2). **No hub** —
-three hubs failed to enumerate with Pico-PIO-USB, and direct ports are the tested
-path. Native USB stays for power/flashing.
+**USB allocation:** one PIO-USB **root port** on GP0/GP1 with a **USB hub** for
+keyboard, mouse and any wireless receiver. Hubs work (several tested since the
+240 MHz clock and the mount-callback fixes); the device budget
+(`CFG_TUH_DEVICE_MAX`) is a hub plus four devices. A second root port on GP2/GP3
+is optional (`USE_SECOND_PORT`, `pio_usb_host_add_port()`) for a build without a
+hub. Native USB stays for power/flashing.
 
 **Matrix side** (crossover, from the matrix's own labels): T1OUT → **RX**,
 R1IN ← **TX**, GND → **G**. Reading back (R1IN) is optional — only needed if the
@@ -152,21 +154,43 @@ reader should `GET MP all` to stay stateless. See [hdmi-matrix.md](hdmi-matrix.m
 **On the stock Pico (free):** native + PIO-USB host capability, two hardware
 UARTs, 3.3 V (pin 36) for the shifter logic, GPIOs.
 **Extra for the reader:**
-- 2× USB-A socket/breakout — keyboard on GP0/GP1, trackball on GP2/GP3;
-  optional ~22 Ω series on D+/D−. No hub.
-- 1× MAX3232 breakout module (charge-pump caps included)
+- 1× USB-A socket/breakout on GP0/GP1, optional ~22 Ω series on D+/D−; a
+  small USB hub for keyboard + mouse (or a second socket on GP2/GP3).
+- 1× MAX3232 breakout module (charge-pump caps included), only for an RS-232
+  HDMI matrix
+- 1× passive piezo + ~100 Ω on GP16, only for sound
+
+## What's optional
+
+Only the reader, one emulator and the rail are required. The rest depends on
+the desk, and the firmware is the same either way:
+
+- **Emulators: 1 to 4.** Fit one per computer. Each emulator's address comes
+  from its strap pins (GP2/GP3), so any set of addresses works: they don't
+  have to start at 1 or be consecutive. Switching to a number with no emulator
+  behind it sends the keyboard and mouse nowhere until you switch back.
+- **The HDMI matrix link (MAX3232 + DB9).** Only for an RS-232 HDMI matrix.
+  Without it, the reader keeps looking for a matrix in the background (every
+  5 s, silently), Sumi shows the matrix as not answering, and the desk modes
+  have nothing to switch. Keyboard and mouse switching are unaffected.
+- **The piezo.** Without it, Tako is silent. Everything still works, with no
+  sound for host switches, hotkey ticks or errors.
+- **A second USB-A port** (GP2/GP3 on the reader, `USE_SECOND_PORT`). One port
+  and a hub is the normal build.
 
 ## Bill of materials
 
 | Scope | Item | Qty | Notes |
 |---|---|---|---|
-| Shared | **Genuine** RP2040 board (Pico, or verified clone) | N+1 | must have the VBUS→VSYS schottky D1 — see Power architecture |
+| Shared | **Genuine** RP2040 board (Pico, or verified clone) | N+1 (N = 1–4 computers) | must have the VBUS→VSYS schottky D1 — see Power architecture |
 | Shared | 5.0–5.1 V supply | 1 | ≥500 mA brick / powered hub |
 | Shared | +5 V / GND bus, optional bulk cap | 1 | — |
 | Per emulator | plain USB cable to host | 1 | unmodified |
 | Per emulator | bus wire | 1 | — |
-| Reader | USB-A socket (+ optional 2× ~22 Ω) | 2 | keyboard GP0/1, trackball GP2/3 — no hub |
-| Reader | MAX3232 breakout | 1 | caps included |
+| Reader | USB-A socket (+ optional 2× ~22 Ω) | 1 | GP0/1; a second on GP2/3 is optional |
+| Reader | small USB hub | 1 | keyboard + mouse (+ receiver) on the one port; any cheap hub has worked |
+| Reader | MAX3232 breakout | 0–1 | caps included; only for an RS-232 HDMI matrix |
+| Reader | passive piezo + ~100 Ω | 0–1 | GP16; only for sound |
 
 ## Firmware-relevant hardware notes
 

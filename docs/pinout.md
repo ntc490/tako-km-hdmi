@@ -14,10 +14,10 @@ lines (Sumi clipboard) and the matrix port (desk modes).
 
 | Pin | GPIO | Function | Status |
 |---:|---|---|---|
-| 1 | GP0 | PIO-USB port 0 **D+** → USB-A socket (keyboard) | wired |
+| 1 | GP0 | PIO-USB port 0 **D+** → USB-A socket (hub: keyboard, mouse) | wired |
 | 2 | GP1 | PIO-USB port 0 **D−** | wired |
-| 4 | GP2 | PIO-USB port 1 **D+** → USB-A socket (trackball) | planned (`USE_SECOND_PORT 0`) |
-| 5 | GP3 | PIO-USB port 1 **D−** | planned |
+| 4 | GP2 | PIO-USB port 1 **D+** → optional second USB-A socket | optional (`USE_SECOND_PORT 0`) |
+| 5 | GP3 | PIO-USB port 1 **D−** | optional |
 | 11 | GP8 | **BUS TX** (UART1, 1 Mbaud) → every emulator's GP1 | wired |
 | 12 | GP9 | **RETURN RX** from emulator 0 (UART1 RX) | wired, tested |
 | 14 | GP10 | **RETURN RX** from emulator 1 (PIO1 UART) | wired, tested |
@@ -27,7 +27,7 @@ lines (Sumi clipboard) and the matrix port (desk modes).
 | 18 | GND | debug-header GND | — |
 | 19 | GP14 | **DEBUG TX** (PIO1 UART, 115200 8N1) → USB-serial RX | wired |
 | 20 | GP15 | **RETURN RX** from emulator 3 (PIO1 UART) | planned |
-| 21 | GP16 | **Piezo** (PWM): GP16 → ~100 Ω → passive piezo → GND | planned |
+| 21 | GP16 | **Piezo** (PWM): GP16 → ~100 Ω → passive piezo → GND (optional: only for sound) | wired, tested |
 | 36 | 3V3 OUT | MAX3232 module **VCC** (never 5 V) | wired |
 | 38 | GND | common ground: rail, USB-A sockets, emulators | wired |
 | 40 | VBUS | **+5 V rail** in from the charger → USB-A VBUS, emulators | wired |
@@ -86,6 +86,8 @@ Use thicker wire for +5 V and GND: the rail has sagged before under RGB keyboard
 load.
 
 ## MAX3232 module (reader ↔ HDMI matrix)
+
+Optional: only for an RS-232 HDMI matrix. Without it, leave GP12/GP13 unconnected.
 
 | Module pin | Connects to |
 |---|---|

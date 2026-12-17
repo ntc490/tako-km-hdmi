@@ -113,7 +113,7 @@ See [docs/firmware.md](../docs/firmware.md) for the reasoning.
 |---|---|---|
 | `N_HOSTS` | 4 | computers on the bus |
 | `PIN_USB_DP` | 0 | PIO-USB host port 0: D+ GP0, D− GP1 |
-| `USE_SECOND_PORT` | 0 | add a second root port on GP2/GP3. **Off** — only port 0 is soldered; use a hub on port 0 until port 1 exists |
+| `USE_SECOND_PORT` | 0 | add a second root port on GP2/GP3. **Off**: one port with a hub is the normal build |
 | `BUS_TX_PIN` / `BUS_BAUD` | 8 / 1 Mbps | reader→emulator bus |
 | `HK_PREFIX_KEY` | `HID_KEY_H` | switch prefix: **Hyper** (Ctrl+Alt+GUI+Shift) + this key |
 | `HK_TIMEOUT_MS` | 2000 | window for the command key after the prefix |
@@ -166,26 +166,22 @@ first 8 after each mount, then one per 500 ms so the console can keep up):
 normal and expected — a keyboard's consumer-control/vendor interfaces show up
 that way, and forwarding them would inject junk.
 
-### Testing both devices on one wired port
+### Keyboard and mouse on one port
 
-Only port 0 (GP0/GP1) is soldered on the prototype. Two ways to exercise both
-devices through it:
-
-1. **One at a time** — plug just the mouse, confirm `-> mouse` and `[mse]` lines
-   with motion; then just the keyboard. This proves the device paths without a
-   hub.
-2. **Both at once via a USB hub** — hub support is compiled in (`CFG_TUH_HUB`),
-   and the device budget allows hub + keyboard + mouse. Expect a `mount` line for
-   each. If the hub is flaky, fall back to (1) and wire the second port.
+Port 0 (GP0/GP1) is the only one soldered, and that's the normal build: a USB
+hub on it carries the keyboard, the mouse and any wireless receiver. Hub
+support is compiled in (`CFG_TUH_HUB`) and the device budget is a hub plus four
+devices; expect a `mount` line for each. Hubs have worked reliably (several
+tested). Without a hub, one device plugs in directly; a second root port on
+GP2/GP3 (`USE_SECOND_PORT`) is there for a build that wants two sockets.
 
 ## Notes / known trade-offs
 
-- **Known issue — hub hot-swap can wedge the reader.** Hubs work (three tested,
-  keyboard + mouse together), but once, unplugging a hub and plugging in a
-  different one left the reader accepting nothing until a full power cycle. It
-  didn't reproduce. Suspect TinyUSB's hub-removal teardown. If it recurs: run the
-  `TAKO_USB_TRACE` build, keep the console logging, and before power-cycling note
-  whether the LED and console still respond. Workaround: power-cycle.
+- **Resolved: hub hot-swap used to wedge the reader** (once, swapping one hub
+  for another left it accepting nothing until a power cycle). It hasn't happened
+  since the later USB-host fixes. If it ever recurs: run the `TAKO_USB_TRACE`
+  build and note whether the LED and console still respond before
+  power-cycling.
 - **The reader runs at 240 MHz** (`TAKO_SYS_KHZ`, CMake). RP2040-based devices
   (QMK/KMK boards, the Ploopy) answer handshakes in hardware, very fast; at
   120 MHz the PIO-USB host intermittently misses them (and they miss its

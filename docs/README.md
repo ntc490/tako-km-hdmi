@@ -72,6 +72,7 @@ video matrix.
 | [plan-hdmi-modes.md](plan-hdmi-modes.md) | Desk modes: matrix control, Hyper+H m, focus by screen (built) |
 | [plan-next.md](plan-next.md) | Next: keep-awake status (built), pedometer, programmable desk layout, lock all, and the whole backlog |
 | [plan-clipboard-history.md](plan-clipboard-history.md) | **WIP**: clipboard history in Sumi (Jumpcut-style cycling with Hyper+B); open questions to settle before building |
+| [plan-enclosure.md](plan-enclosure.md) | **WIP**: enclosure: all connectors on the back, lights / buttons / piezo in front, DIY-first with an optional PCB |
 
 ## Status
 
