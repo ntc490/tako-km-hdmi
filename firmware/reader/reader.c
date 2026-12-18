@@ -1284,6 +1284,10 @@ static inline void trace_drain(void) {}
 // was logged just before (a host switch, a computer asleep, a replug). Every
 // 10 s while any run lasts, a line per interface shows whether they all went
 // empty at once, and whether real reports still get through.
+//
+// A run is logged only once it lasts two ticks. Unplugging a device makes its
+// polls fail until the hub reports the port empty (~60 ms), which shows up as a
+// burst of empties that ends with the unmount: noise, not the stuck state.
 #define EMPTY_TICK_MS  1000
 #define EMPTY_SUM_MS   10000
 #define N_DEV          (CFG_TUH_DEVICE_MAX + 1)
@@ -1302,7 +1306,8 @@ static void empty_task(uint32_t now) {
     static uint32_t seen[N_DEV][CFG_TUH_HID];               // empty count at the last tick
     static uint32_t sum_e[N_DEV][CFG_TUH_HID], sum_r[N_DEV][CFG_TUH_HID];
     static uint32_t run_n[N_DEV][CFG_TUH_HID], run_ms[N_DEV][CFG_TUH_HID];
-    static bool     running[N_DEV][CFG_TUH_HID];
+    static bool     running[N_DEV][CFG_TUH_HID];            // empties seen last tick
+    static bool     logged[N_DEV][CFG_TUH_HID];             // ...and lasted two ticks
     if ((uint32_t)(now - tick_ms) < EMPTY_TICK_MS) return;
     tick_ms = now;
 
@@ -1316,22 +1321,25 @@ static void empty_task(uint32_t now) {
         }
         uint32_t n = e - seen[d][i];
         seen[d][i] = e;
-        if (n && !running[d][i]) {
-            running[d][i] = true; run_n[d][i] = 0; run_ms[d][i] = now;
-            LOG("[usb] "); log_secs(now); LOG(": empty reports start, "); log_itf(d, i, t);
-            LOG(", %lu in 1 s; host %d, switched ", (unsigned long)n, active_host + 1);
-            log_secs(now - switch_ms); LOG(" ago\n");
-        }
         if (running[d][i]) {
-            run_n[d][i] += n;
-            if (!n || !mounted) {
-                running[d][i] = false;
-                LOG("[usb] "); log_secs(now); LOG(": empty reports %s, ", mounted ? "stop" : "end (unplugged)");
-                log_itf(d, i, t);
-                LOG(", %lu over ", (unsigned long)run_n[d][i]); log_secs(now - run_ms[d][i]); LOG("\n");
+            if (!n || !mounted) {                           // ended
+                if (logged[d][i]) {
+                    LOG("[usb] "); log_secs(now); LOG(": empty reports %s, ", mounted ? "stop" : "end (unplugged)");
+                    log_itf(d, i, t);
+                    LOG(", %lu over ", (unsigned long)(run_n[d][i] + n)); log_secs(now - run_ms[d][i]); LOG("\n");
+                }
+                running[d][i] = logged[d][i] = false;
+            } else if (!logged[d][i]) {                     // second tick: a real run
+                logged[d][i] = true;
+                LOG("[usb] "); log_secs(run_ms[d][i]); LOG(": empty reports start, "); log_itf(d, i, t);
+                LOG(", %lu in 1 s; host %d, switched ", (unsigned long)run_n[d][i], active_host + 1);
+                log_secs(now - switch_ms); LOG(" ago\n");
             }
+            run_n[d][i] += n;
+        } else if (n && mounted) {
+            running[d][i] = true; run_n[d][i] = n; run_ms[d][i] = now;
         }
-        any |= running[d][i];
+        any |= logged[d][i];
     }
 
     if ((uint32_t)(now - sum_ms) < EMPTY_SUM_MS) return;
