@@ -1090,7 +1090,7 @@ static uint8_t hid_normalize(const uint8_t *r, uint8_t len, bool has_report_id,
 }
 
 // ----------------------------------------------------------- core0 app loop --
-#if TAKO_DEBUG
+#if TAKO_DEBUG && TAKO_LOG_REPORTS
 static void log_hex(const char *tag, const uint8_t *d, uint8_t n) {
     printf("%s", tag);
     for (uint8_t i = 0; i < n; i++) printf(" %02X", d[i]);
@@ -1159,7 +1159,7 @@ static void inject_task(uint32_t now) {
 
 static void handle_report(const evt_t *ev, uint32_t now) {
 
-#if TAKO_DEBUG
+#if TAKO_DEBUG && TAKO_LOG_REPORTS
     bool verbose = should_log_report(ev->src, now);
     if (verbose) log_hex(ev->src == SRC_KBD ? "[kbd] raw  " : "[mse] raw  ",
                          ev->data, ev->len);
@@ -1175,7 +1175,7 @@ static void handle_report(const evt_t *ev, uint32_t now) {
                     !(k[i] == HID_KEY_V && mods_hyper(k[0]))) { typeout_stop("stopped by a key"); break; }
         }
         note_activity(SRC_KBD, k, now);
-#if TAKO_DEBUG
+#if TAKO_DEBUG && TAKO_LOG_REPORTS
         if (verbose) log_hex("[kbd] wire ", k, n);
 #endif
         bool consumed = hotkey_consume(k, n, now);
@@ -1191,7 +1191,7 @@ static void handle_report(const evt_t *ev, uint32_t now) {
         uint8_t n = hid_normalize(ev->data, ev->len, ev->has_report_id, m, sizeof m);
         if (!n) return;
         note_activity(SRC_MOUSE, m, now);
-#if TAKO_DEBUG
+#if TAKO_DEBUG && TAKO_LOG_REPORTS
         if (verbose) log_hex("[mse] wire ", m, n);
 #endif
         stats_mouse_report(active_host, m);
@@ -1214,7 +1214,9 @@ static void handle_evt(const evt_t *ev, uint32_t now) {
             (unsigned)(ev->data[2] | (ev->data[3] << 8)),
             ev->itf_proto, name[ev->src < 3 ? ev->src : 0],
             ev->has_report_id ? " (report IDs)" : "");
+#if TAKO_LOG_REPORTS
         log_reset_burst();
+#endif
     }
 #endif
         break;

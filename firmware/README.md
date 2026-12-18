@@ -163,8 +163,13 @@ disturb PIO-USB timing, but it's verbose; turn it back off afterwards. A
 `[dev] mount` line means the whole device configured; if it never appears, the
 trace shows the last step that ran.
 
-What the reader prints — one line per HID interface at mount, then reports (the
-first 8 after each mount, then one per 500 ms so the console can keep up):
+**New keyboard or mouse acting oddly?** `cmake -B build -DTAKO_LOG_REPORTS=ON`
+adds the `[kbd]`/`[mse]` lines below: each report as the device sent it (`raw`)
+and as forwarded (`wire`), the first 8 after each mount, then one per 500 ms so
+the console can keep up. It logs what you type, so turn it back off afterwards.
+
+What the reader prints — one line per HID interface at mount, then (with
+`TAKO_LOG_REPORTS`) reports:
 
 ```
 [tako] reader up — PIO-USB D+ GP0 (single port), bus GP8 @ 1000000 baud
@@ -220,7 +225,7 @@ GP2/GP3 (`USE_SECOND_PORT`) is there for a build that wants two sockets.
   Boot protocol gives a guaranteed `[buttons][dx][dy]` (+ wheel on most devices),
   which is what `tako_proto.h` defines as the wire format. The cost: on a mouse
   that only reports the wheel in report protocol, scroll is lost — check the
-  `[mse] raw` bytes before deciding that's your device.
+  `[mse] raw` bytes (`TAKO_LOG_REPORTS`) before deciding that's your device.
   - This is done via `tuh_hid_set_default_protocol()` before `tuh_init()`, so
     TinyUSB sends SET_PROTOCOL itself while configuring each interface. **Never
     issue a control transfer from `tuh_hid_mount_cb`**: it runs mid-enumeration,
@@ -230,7 +235,7 @@ GP2/GP3 (`USE_SECOND_PORT`) is there for a build that wants two sockets.
 - A device that declares no boot interface (`itf_proto=0`) stays in report
   protocol; the reader classifies it from its report descriptor and strips a
   leading report ID, but assumes 8-bit axes. If such a mouse misbehaves, the
-  `[mse] raw` line is the place to start.
+  `[mse] raw` line (`TAKO_LOG_REPORTS`) is the place to start.
 - `CFG_TUH_ENUMERATION_BUFSIZE` is **512**. The whole config descriptor must fit
   or TinyUSB aborts enumeration *silently* — the 256-byte default is not enough
   for some multi-interface keyboards and gaming mice. Symptom: no `mount` line

@@ -20,6 +20,11 @@ option(TAKO_DEBUG "Enable the bring-up debug console on a spare UART" ON)
 # Verbose; for chasing devices that never mount. Needs TAKO_DEBUG.
 #   cmake -B build -DTAKO_USB_TRACE=ON
 option(TAKO_USB_TRACE "Reader: trace TinyUSB host enumeration to the debug console" OFF)
+# Reader only: print raw and forwarded keyboard/mouse reports (the first few
+# after each mount, then two a second). For layout bugs with a new device; it
+# logs what you type, so leave it off otherwise. Needs TAKO_DEBUG.
+#   cmake -B build -DTAKO_LOG_REPORTS=ON
+option(TAKO_LOG_REPORTS "Reader: log keyboard/mouse reports to the debug console" OFF)
 # Reader system clock (kHz). Pico-PIO-USB needs 120000 or 240000. 240 MHz is
 # REQUIRED for RP2040-based devices (QMK/KMK keyboards, Ploopy): they answer so
 # fast that at 120 MHz the host misses handshakes and enumeration fails at random.
@@ -95,6 +100,9 @@ if(TAKO_DEBUG)
     )
     if(TAKO_USB_TRACE)
         target_compile_definitions(reader PRIVATE TAKO_USB_TRACE=1)
+    endif()
+    if(TAKO_LOG_REPORTS)
+        target_compile_definitions(reader PRIVATE TAKO_LOG_REPORTS=1)
     endif()
 endif()
 
