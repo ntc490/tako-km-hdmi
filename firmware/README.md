@@ -203,10 +203,14 @@ GP2/GP3 (`USE_SECOND_PORT`) is there for a build that wants two sockets.
   0 bytes: FAILED` in the `TAKO_USB_TRACE` log. Slower devices (NIZ Plum,
   Logitech receiver) work either way. 240 MHz is a mild overclock; the reader
   raises the core voltage to 1.15 V before switching.
-- **Pico-PIO-USB is pinned** to commit `5a37a66` (2026-07-22) in `CMakeLists.txt`.
-  It used to track `main`, which silently pulled in 0.7.3's RX-timing rework and
-  made the RP2040-device failures worse. Re-test a QMK device and the Ploopy
-  before bumping it.
+- **Pico-PIO-USB is pinned** to commit `506fd82` (2026-12-16) in `CMakeLists.txt`.
+  It used to track `main`, which silently pulled in 0.7.3's RX-timing rework;
+  that got the blame for the RP2040-device failures above, so it was pinned
+  back to `5a37a66` (2026-07-22). The real fix was 240 MHz. The current pin
+  brings back 0.7.3's fix for the receiver getting stuck after an unanswered
+  transaction, which caused floods of empty HID reports until the hub was
+  replugged. Re-test a QMK device and the Ploopy through the hub before
+  bumping it.
 - Keyboard is put in **boot protocol** (8-byte reports) for simple, reliable
   hotkey detection — 6KRO, no NKRO. Fine for typing/Emacs; revisit with
   report-protocol parsing if you ever need NKRO.

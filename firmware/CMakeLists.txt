@@ -30,11 +30,14 @@ include(FetchContent)
 FetchContent_Declare(
     Pico-PIO-USB
     GIT_REPOSITORY https://github.com/sekigon-gonnoc/Pico-PIO-USB.git
-    # Pinned. Tracking `main` once pulled in 0.7.3's RX-timing rework (PR #216,
-    # Oct 2026) without anyone noticing, and RP2040 devices (QMK/KMK boards,
-    # Ploopy) then failed enumeration. This commit (2026-07-22) + 240 MHz is the
-    # combination verified on hardware. Re-test those devices before bumping.
-    GIT_TAG        5a37a66dc5d3fbe0ef3cdbeda923a757440f984f
+    # Pinned, so upstream changes arrive only on purpose. 0.7.3's RX-timing
+    # rework (PR #216, Oct 2026) once looked like it broke RP2040 devices
+    # (QMK/KMK boards, Ploopy); the real cause was handshake timing, fixed by
+    # running at 240 MHz. This commit (2026-12-16) includes #216's fix for the
+    # receiver getting stuck after an unanswered transaction (empty-report
+    # floods) and Nov 2026's faster full-speed ACKs. Re-test those devices
+    # through the hub before bumping.
+    GIT_TAG        506fd828d181c16af4ac8a1255d9d244746c2220
 )
 FetchContent_MakeAvailable(Pico-PIO-USB)
 
