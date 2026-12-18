@@ -25,6 +25,7 @@ from . import proto
 from . import tray as t
 
 WIDTH = 460
+FOCUS_GRACE_MS = 300            # focus away this long hides the window
 
 
 def _heading(text: str) -> QLabel:
@@ -59,6 +60,12 @@ class Popover(QWidget):
         self.setWindowTitle("Sumi")
         self.setFixedWidth(WIDTH)
         self._hidden_at = 0.0           # when focus loss last hid it
+        # Focus loss hides the window, but not at once: with Niri's
+        # focus-follows-mouse, the pointer crossing the gap between the bar and
+        # the window focuses whatever is under the gap for a moment. Entering the
+        # window focuses it again, which cancels this.
+        self._lost_focus = QTimer(self, singleShot=True, interval=FOCUS_GRACE_MS,
+                                  timeout=self._focus_lost)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(14, 12, 14, 12)
@@ -173,6 +180,7 @@ class Popover(QWidget):
         # Clicking the tray icon while this is open first takes focus away (which
         # hides it), then activates: don't let that click reopen it.
         if self.isVisible() or time.monotonic() - self._hidden_at < 0.4:
+            self._lost_focus.stop()
             self.hide()
             return
         self.refresh()
@@ -204,12 +212,17 @@ class Popover(QWidget):
         super().hideEvent(e)
 
     def event(self, e):
+        if e.type() == QEvent.WindowDeactivate and self.isVisible():
+            self._lost_focus.start()
+        elif e.type() == QEvent.WindowActivate:
+            self._lost_focus.stop()
+        return super().event(e)
+
+    def _focus_lost(self):
         # Focus moving to our own dropdown isn't "clicked elsewhere".
-        if (e.type() == QEvent.WindowDeactivate and self.isVisible()
-                and not QApplication.activePopupWidget()):
+        if self.isVisible() and not self.isActiveWindow() and not QApplication.activePopupWidget():
             self._hidden_at = time.monotonic()
             self.hide()
-        return super().event(e)
 
     def keyPressEvent(self, e):
         if e.key() == Qt.Key_Escape:
