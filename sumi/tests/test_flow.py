@@ -53,6 +53,7 @@ class FakeReader:
         self.paste_host = None
         self.credits = 0
         self.injected = []          # (host, mods, key)
+        self.boots = []             # (from host, target) BOOTLOADER requests
 
     def to(self, host, type_, payload=b"", seq=0):
         self.links[host].message.emit(proto.decode(proto.encode(type_, payload, seq)))
@@ -124,6 +125,11 @@ class FakeReader:
                 self.to(host, proto.HISTORY, body)
         elif m.type == proto.GET_DESK:
             self.to(host, proto.DESK, self.desk_payload())
+        elif m.type == proto.BOOTLOADER:
+            ok = p[1:5] == proto.BOOT_MAGIC and (p[0] < 4 or p[0] == proto.BOOT_READER)
+            if ok:
+                self.boots.append((host, p[0]))
+            self.to(host, proto.RESULT, bytes([m.type, proto.OK if ok else proto.REFUSED]), m.seq)
         elif m.type == proto.INJECT:
             chord = (p[0], p[1])
             if host != self.paste_host or not self.credits or chord not in PASTE_CHORDS:
@@ -437,7 +443,35 @@ def main():
     reader.hello(0)
     print("ok  protocol mismatch: one notification per connection")
 
-    # 13. The pedometer report: buckets, "no data" outside what Sumi saw,
+    # 13. Firmware: the menu lists the reader and every emulator, asks first,
+    #     and is hidden for a reader that doesn't know BOOTLOADER.
+    from PySide6.QtWidgets import QMessageBox
+    from sumi import popover as popover_mod
+    answer = [QMessageBox.Cancel]
+    popover_mod.QMessageBox.exec = lambda self: answer[0]
+    w.refresh()
+    assert apps[1].can_bootload() and not w.firmware.isHidden()
+    w._fill_firmware()
+    labels = [a.text() for a in w.fw_menu.actions() if not a.isSeparator()]
+    assert labels[0] == "Reader: bootloader…" and len(labels) == 5, labels
+    assert labels[2] == "Emulator 2, host 2  (this one): bootloader…", labels
+    w.fw_menu.actions()[3].trigger()                        # emulator 2, cancelled
+    assert reader.boots == []
+    answer[0] = QMessageBox.Ok
+    w.fw_menu.actions()[3].trigger()
+    assert reader.boots == [(1, 1)]
+    assert "Emulator 2 is in its bootloader" in notes[-1][2] and "appears here" in notes[-1][2]
+    w.fw_menu.actions()[0].trigger()                        # the reader
+    assert reader.boots[-1] == (1, proto.BOOT_READER) and "power port" in notes[-1][2]
+    apps[0].bootloader(1)                                   # host 2's emulator, from host 1
+    assert "appears on host 2" in notes[-1][2], notes[-1]
+    reader.to(1, proto.HELLO_ACK, bytes([6, 1, 4]))         # an older reader
+    w.refresh()
+    assert not apps[1].can_bootload() and w.firmware.isHidden()
+    reader.hello(1)
+    print("ok  firmware: bootloader menu, confirmation, older reader")
+
+    # 14. The pedometer report: buckets, "no data" outside what Sumi saw,
     #     per-day comparison, the host split.
     test_report()
     print("all passed")

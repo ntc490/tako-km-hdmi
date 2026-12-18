@@ -18,7 +18,8 @@ from PySide6.QtCore import QEvent, Qt, QTimer
 from PySide6.QtGui import QFont
 from PySide6.QtGui import QAction, QActionGroup, QGuiApplication
 from PySide6.QtWidgets import (QApplication, QCheckBox, QFrame, QGridLayout, QHBoxLayout,
-                               QLabel, QMenu, QPushButton, QToolButton, QVBoxLayout, QWidget)
+                               QLabel, QMenu, QMessageBox, QPushButton, QToolButton,
+                               QVBoxLayout, QWidget)
 
 from . import proto
 from . import tray as t
@@ -149,8 +150,17 @@ class Popover(QWidget):
         self.sound.clicked.connect(sumi.set_sound)
         quit_ = QPushButton("Quit Sumi")
         quit_.clicked.connect(QApplication.quit)
+        # Firmware: send a Pico to its bootloader for flashing, behind a dropdown
+        # and a confirmation (it takes that Pico, or every keyboard, offline).
+        self.firmware = QToolButton(text="Firmware ▾", popupMode=QToolButton.InstantPopup)
+        self.firmware.setStyleSheet("QToolButton::menu-indicator { image: none; width: 0; }")
+        self.firmware.setToolTip("Reboot a Tako Pico into its bootloader, to flash new firmware")
+        self.fw_menu = QMenu(self.firmware)
+        self.fw_menu.aboutToShow.connect(self._fill_firmware)
+        self.firmware.setMenu(self.fw_menu)
         foot.addWidget(self.sound)
         foot.addStretch()
+        foot.addWidget(self.firmware)
         foot.addWidget(quit_)
         root.addLayout(foot)
 
@@ -211,6 +221,35 @@ class Popover(QWidget):
         if self.isVisible():
             self.refresh()
 
+    # ---- firmware -----------------------------------------------------------------
+    def _fill_firmware(self):
+        s = self.sumi
+        self.fw_menu.clear()
+        self.fw_menu.addAction("Reader: bootloader…", lambda: self._bootloader(proto.BOOT_READER))
+        self.fw_menu.addSeparator()
+        for i in range(s.n_hosts):
+            here = "  (this one)" if i == s.host else ""
+            self.fw_menu.addAction(f"Emulator {i + 1}, {s.host_name(i)}{here}: bootloader…",
+                                   lambda i=i: self._bootloader(i))
+
+    def _bootloader(self, target: int):
+        s = self.sumi
+        if target == proto.BOOT_READER:
+            text = ("Reboot the reader into its bootloader?\n\n"
+                    "The keyboard and mouse stop working on every computer until it's "
+                    "flashed. Then unplug its power, plug in a computer instead, and copy "
+                    "reader.uf2 onto the RPI-RP2 drive.")
+        else:
+            text = (f"Reboot emulator {target + 1} ({s.host_name(target)}) into its bootloader?\n\n"
+                    f"{s.host_name(target)} loses Tako's keyboard and mouse until it's flashed. "
+                    "Its RPI-RP2 drive appears on that computer: copy emulator.uf2 onto it.")
+        box = QMessageBox(QMessageBox.Warning, "Sumi: firmware", text,
+                          QMessageBox.Ok | QMessageBox.Cancel)
+        box.button(QMessageBox.Ok).setText("Reboot")
+        box.setDefaultButton(QMessageBox.Cancel)
+        if box.exec() == QMessageBox.Ok:
+            s.bootloader(target)
+
     # ---- contents -----------------------------------------------------------------
     def refresh(self):
         s = self.sumi
@@ -255,6 +294,7 @@ class Popover(QWidget):
         self.today_hosts.setText("\n".join(lines))
         self.today_hosts.setVisible(bool(lines))
 
+        self.firmware.setVisible(s.can_bootload())
         self.sound.setChecked(s.sound)
         self.sound.setEnabled(bool(s.connected and s.hosts))
         self.adjustSize()

@@ -10,8 +10,9 @@ import struct
 import zlib
 from dataclasses import dataclass
 
-PROTO_VERSION = 6                           # 3: desk modes, 4: keep-awake status,
-                                            # 5: lock time, sound, 6: pedometer
+PROTO_VERSION = 7                           # 3: desk modes, 4: keep-awake status,
+                                            # 5: lock time, sound, 6: pedometer,
+                                            # 7: bootloader
 REPORT_LEN = 64
 HDR_LEN = 4
 MAX_PAYLOAD = REPORT_LEN - HDR_LEN          # 60
@@ -23,7 +24,9 @@ HELLO, CLIP_BEGIN, CLIP_DATA, CLIP_FETCH, CLIP_CLEAR, INJECT, ECHO = (
     0x01, 0x10, 0x11, 0x12, 0x13, 0x14, 0x7F)
 GET_DESK, APPLY_MODE, RELINK, GET_HOSTS, SET_AWAKE, SET_LOCK_TIME, SET_SOUND = (
     0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26)
-GET_STATS, GET_HISTORY = 0x27, 0x28
+GET_STATS, GET_HISTORY, BOOTLOADER = 0x27, 0x28, 0x29
+BOOT_READER = 0xFF                          # BOOTLOADER target: the reader itself
+BOOT_MAGIC = b"BOOT"
 # reader -> app
 HELLO_ACK, CLIP_REQUEST, PASTE_REQUEST, SLOT, SLOT_DATA, RESULT, DESK, HOSTS = (
     0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88)
@@ -199,6 +202,11 @@ def set_awake(host: int, on: bool) -> bytes:
 
 def apply_mode(mode: int) -> bytes:
     return encode(APPLY_MODE, bytes([mode]))
+
+
+def bootloader(target: int) -> bytes:
+    """Reboot emulator `target` (or BOOT_READER) into its USB bootloader."""
+    return encode(BOOTLOADER, bytes([target]) + BOOT_MAGIC)
 
 
 def hello(os_code: str) -> bytes:

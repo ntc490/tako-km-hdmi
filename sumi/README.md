@@ -141,7 +141,9 @@ editable (`pip install -e .` points the venv at `src/`), so updating is just
 again only when `pyproject.toml` gains a dependency or a command; rebuild the
 venv if Python itself is upgraded under it. On Linux, copy the udev rule again
 if `platform/70-tako-sumi.rules` changes. Firmware is separate: Sumi warns once
-per connection when its protocol doesn't match the reader's.
+per connection when its protocol doesn't match the reader's. To flash a Pico, **Firmware ▾**
+in the Sumi window reboots it into its bootloader (see
+[firmware/README.md](../firmware/README.md)).
 
 ## Config (optional)
 

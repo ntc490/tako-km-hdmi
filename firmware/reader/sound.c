@@ -31,6 +31,7 @@ static const note_t P_COPY_FAIL[] = { {196, 150} };
 static const note_t P_SOUND_ON[]  = { {1568, 60} };
 // Low and short, well under the Morse pitch, so it never counts as a dot.
 static const note_t P_PREFIX[]    = { {660, 15} };
+static const note_t P_BOOT[]      = { {1568, 60}, {0, 15}, {1047, 60}, {0, 15}, {523, 120} };
 // Host switch: the host number in Morse, one pitch, standard PARIS timing:
 // dot = 1200 / WPM ms, dash = 3 dots, 1 dot between elements.
 #define MORSE_WPM  20                    // 20 -> 60 ms dot; 25 -> 48 ms
@@ -108,6 +109,7 @@ void sound_play(int id, int arg) {
     case SND_COPY_FAIL: PAT(P_COPY_FAIL); break;
     case SND_SOUND_ON:  PAT(P_SOUND_ON);  break;
     case SND_PREFIX:    PAT(P_PREFIX);    break;
+    case SND_BOOT:      PAT(P_BOOT);      break;
     default: return;
     }
 #undef PAT

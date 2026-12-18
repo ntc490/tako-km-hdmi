@@ -35,6 +35,9 @@ class Sumi(QObject):
         self.config = config
         self.connected = False
         self.host = None                # this computer's host index, from HELLO_ACK
+        self.tako_version = None        # the reader's protocol version, from HELLO_ACK
+        self.n_hosts = 0                # emulator positions, from HELLO_ACK
+        self._boot_target = None        # the Pico the last BOOTLOADER asked for
         self._warned_version = None     # protocol mismatch already reported
         self.slot = None                # proto.SlotInfo
         self.slot_rx = 0.0              # monotonic time the slot info arrived
@@ -102,6 +105,22 @@ class Sumi(QObject):
         log.info("asking for a relink of the central display")
         self._desk_request = True
         self.link.send(proto.encode(proto.RELINK))
+
+    # ---- firmware -----------------------------------------------------------------
+    def can_bootload(self) -> bool:
+        """The reader understands BOOTLOADER (protocol 7 and later)."""
+        return self.connected and (self.tako_version or 0) >= 7
+
+    def bootloader(self, target: int) -> None:
+        """Send the reader (proto.BOOT_READER) or emulator `target` to its bootloader."""
+        log.info("asking for %s to go into its bootloader", self.pico_name(target))
+        self._boot_target = target
+        self.link.send(proto.bootloader(target))
+
+    def pico_name(self, target: int) -> str:
+        if target == proto.BOOT_READER:
+            return "the reader"
+        return f"emulator {target + 1} ({self.host_name(target)})"
 
     # ---- keep-awake status ----------------------------------------------------
     def host_age(self, seconds: int | None) -> int | None:
@@ -185,6 +204,7 @@ class Sumi(QObject):
         if not up:
             self._warned_version = None     # a new connection may be new firmware: warn again
             self.host = None
+            self.tako_version = None
             self.desk = None
             self.hosts = []
             self._fetch = self._upload = None
@@ -210,6 +230,9 @@ class Sumi(QObject):
         if len(m.payload) < 3:
             return
         version, host = m.payload[0], m.payload[1]
+        if version != self.tako_version or m.payload[2] != self.n_hosts:
+            self.tako_version, self.n_hosts = version, m.payload[2]
+            self.changed.emit()
         # HELLO_ACK answers every heartbeat (2 s): say it once per connection.
         if version != proto.PROTO_VERSION and version != self._warned_version:
             self._warned_version = version
@@ -282,6 +305,17 @@ class Sumi(QObject):
         elif req in (proto.APPLY_MODE, proto.RELINK) and code != proto.OK:
             self._desk_request = False
             self.notify.emit("Desk", f"Not changed: {proto.RESULT_TEXT.get(code, code)}")
+        elif req == proto.BOOTLOADER:
+            target = self._boot_target
+            if code != proto.OK:
+                self.notify.emit("Firmware", "Tako refused: another reboot is already pending")
+            elif target == proto.BOOT_READER:
+                self.notify.emit("Firmware", "The reader is in its bootloader. Plug a computer into "
+                                 "its power port and copy reader.uf2 onto the RPI-RP2 drive.")
+            elif target is not None:
+                where = "here" if target == self.host else f"on {self.host_name(target)}"
+                self.notify.emit("Firmware", f"Emulator {target + 1} is in its bootloader: its "
+                                 f"RPI-RP2 drive appears {where}. Copy emulator.uf2 onto it.")
         elif req == proto.INJECT and code != proto.OK:
             self.notify.emit("Not pasted", "Tako refused the paste keystroke")
 

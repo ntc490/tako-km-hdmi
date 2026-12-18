@@ -23,6 +23,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "pico/stdlib.h"
+#include "pico/bootrom.h"
 #include "hardware/uart.h"
 #include "hardware/gpio.h"
 #include "tusb.h"
@@ -370,6 +371,16 @@ static void handle_frame(uint8_t addr, uint8_t type, const uint8_t *pl, uint8_t 
         host_lock_ms = s * 1000;
         lock_set = true;
         return;
+    }
+
+    if (type == TAKO_MSG_BOOT) {                   // Sumi asked: reboot for flashing
+        if (len < 4 || memcmp(pl, TAKO_BOOT_MAGIC, 4)) return;
+        LOG("[boot] -> bootloader\n");
+#ifdef PICO_DEFAULT_LED_PIN
+        reset_usb_boot(1u << PICO_DEFAULT_LED_PIN, 0);   // LED shows bootloader activity
+#else
+        reset_usb_boot(0, 0);
+#endif
     }
 
     if (type == TAKO_MSG_LEAVE) {                  // desk mode: this host is off screen

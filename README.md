@@ -40,7 +40,8 @@ cd firmware && cmake -B build -DPICO_BOARD=pico && cmake --build build -j
 ```
 
 Then hold BOOTSEL on each Pico, plug it in, and copy `reader.uf2` or
-`emulator.uf2` onto it.
+`emulator.uf2` onto it. Later updates don't need the button: Sumi's
+**Firmware ▾** menu reboots any Pico into its bootloader.
 
 ## License
 

@@ -20,9 +20,9 @@
 #pragma once
 #include <stdint.h>
 
-#define TAKO_HOST_PROTO_VERSION  6   // 2: HF_TEXT_ASCII, type-out. 3: desk modes.
+#define TAKO_HOST_PROTO_VERSION  7   // 2: HF_TEXT_ASCII, type-out. 3: desk modes.
                                      // 4: keep-awake status. 5: lock time, sound.
-                                     // 6: pedometer
+                                     // 6: pedometer. 7: bootloader
 #define HM_REPORT_LEN            64
 #define HM_HDR_LEN               4
 #define HM_MAX_PAYLOAD           (HM_REPORT_LEN - HM_HDR_LEN)   // 60
@@ -53,6 +53,10 @@ enum {
     HM_GET_STATS   = 0x27,  // pedometer totals -> STATS (two messages, 2 hosts each)
     HM_GET_HISTORY = 0x28,  // [from minute u32] per-minute counts -> HISTORY messages,
                             //   the last with HIST_DONE. A new request replaces the old.
+    HM_BOOTLOADER  = 0x29,  // [target: emulator index, or HM_BOOT_READER] + TAKO_BOOT_MAGIC:
+                            //   reboot that Pico into its USB bootloader for flashing.
+                            //   RESULT (OK, or REFUSED for a bad target) first, then
+                            //   the reboot ~0.4 s later.
     HM_ECHO        = 0x7F,  // answered by the emulator itself, unchanged
 };
 
@@ -82,6 +86,7 @@ enum {
                               // [minute u32][host][keys u16][clicks u16]: only nonzero
                               // host-minutes, oldest first; the reader keeps 24 h
 };
+#define HM_BOOT_READER     0xFF
 #define HM_STATS_PER_MSG   2
 #define HM_HIST_ENTRY      9
 #define HM_HIST_PER_MSG    6

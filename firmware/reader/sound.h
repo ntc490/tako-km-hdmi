@@ -18,6 +18,7 @@ enum {
     SND_COPY_FAIL,     // Hyper+C failed: a buzz
     SND_SOUND_ON,      // sound just turned on
     SND_PREFIX,        // Hyper+H pressed, waiting for a command: a short low tick
+    SND_BOOT,          // a Pico is going into its bootloader: three falling notes
 };
 
 void sound_init(void);                 // PWM on SOUND_PIN, silent

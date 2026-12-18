@@ -27,6 +27,7 @@
 #include <string.h>
 #include "pico/stdlib.h"
 #include "pico/multicore.h"
+#include "pico/bootrom.h"
 #include "pico/util/queue.h"
 #include "hardware/clocks.h"
 #include "hardware/vreg.h"
@@ -330,6 +331,28 @@ static void host_result(int host, uint8_t seq, uint8_t req, uint8_t code) {
     host_send((uint8_t)host, HM_RESULT, seq, p, 2);
 }
 
+// Bootloader on request from Sumi (HM_BOOTLOADER), for flashing without
+// reaching the BOOTSEL buttons. Delayed so the RESULT reaches the app and the
+// sound plays before the target goes quiet.
+#define BOOT_DELAY_MS  400
+static int      boot_target = -1;          // emulator index, HM_BOOT_READER, or -1
+static uint32_t boot_at;
+
+static void boot_task(uint32_t now) {
+    if (boot_target < 0 || (int32_t)(now - boot_at) < 0) return;
+    int t = boot_target;
+    boot_target = -1;
+    if (t != HM_BOOT_READER) {
+        LOG("[boot] emulator %d -> bootloader\n", t + 1);
+        bus_send((uint8_t)t, TAKO_MSG_BOOT, (const uint8_t *)TAKO_BOOT_MAGIC, 4);
+        return;
+    }
+    LOG("[boot] reader -> bootloader\n");
+    static const uint8_t zero_kbd[TAKO_KBD_LEN] = {0};   // nothing stays held on the host
+    bus_send((uint8_t)active_host, TAKO_MSG_KBD, zero_kbd, sizeof zero_kbd);
+    busy_wait_ms(20);                      // let the bus and the log drain
+    reset_usb_boot(0, 0);                  // doesn't return
+}
 
 // The slot. Replaced by every upload; never written to flash.
 static uint8_t  slot[TAKO_SLOT_MAX];
@@ -574,6 +597,19 @@ static void host_msg(int host, const uint8_t *m, uint8_t len, uint32_t now) {
         hist_minute = hm_get32(p);
         hist_next_h = 0;
         break;
+    case HM_BOOTLOADER: {
+        bool ok = n >= 5 && !memcmp(&p[1], TAKO_BOOT_MAGIC, 4) &&
+                  (p[0] < N_HOSTS || p[0] == HM_BOOT_READER) && boot_target < 0;
+        if (ok) {
+            boot_target = p[0];
+            boot_at = now + BOOT_DELAY_MS;
+            sound_play(SND_BOOT, 0);
+            LOG("[sumi] host %d asks: %s %d to the bootloader\n", host + 1,
+                p[0] == HM_BOOT_READER ? "reader" : "emulator", p[0] == HM_BOOT_READER ? 0 : p[0] + 1);
+        }
+        host_result(host, seq, type, ok ? HR_OK : HR_REFUSED);
+        break;
+    }
     case HM_SET_SOUND:
         if (n < 1) return;
         sound_set(p[0] != 0);
@@ -1326,6 +1362,7 @@ static void app_loop(void) {
         typeout_task(now);
         matrix_task(now);
         hk_task(now);
+        boot_task(now);
         empty_task(now);
         sound_task(now);
         history_task();

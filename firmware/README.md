@@ -48,8 +48,22 @@ cmake -B build -DPICO_BOARD=pico
 cmake --build build -j
 ```
 
-Output: `build/reader.uf2`. Hold **BOOTSEL**, plug the reader Pico into a PC, and
-copy `reader.uf2` onto the `RPI-RP2` drive.
+Output: `build/reader.uf2` and `build/emulator.uf2`.
+
+**First flash:** hold **BOOTSEL**, plug the Pico into a computer, and copy the
+`.uf2` onto the `RPI-RP2` drive.
+
+**After that, from Sumi** (protocol 7 and later): **Firmware ▾** in the Sumi window
+reboots any Pico into its bootloader, no buttons or unplugging needed:
+- **An emulator:** it stays powered from the rail, so its `RPI-RP2` drive appears
+  on the computer it's plugged into. Copy `emulator.uf2` onto it there, or plug a
+  different computer into that emulator if this one can't mount USB drives.
+- **The reader:** the keyboard and mouse stop everywhere. Unplug the reader's power
+  and plug a computer into that port instead (the other computers keep the rail
+  up through their emulators). Copy `reader.uf2`, then put the power back.
+
+The piezo plays three falling notes as the Pico goes. `picotool load -x
+<file>.uf2` works too, without mounting the drive.
 
 > The reader is powered from the shared 5 V rail in the real rig; the native USB
 > port is used only for flashing/BOOTSEL, not for the host function.

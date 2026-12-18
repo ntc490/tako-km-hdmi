@@ -27,6 +27,9 @@ enum {
                              // [on]: set it (Sumi's checkbox).
     TAKO_MSG_LEAVE = 0x12,   // no payload, unicast — a desk mode left this host on no
                              // display: leave the keep-awake session
+    TAKO_MSG_BOOT  = 0x14,   // unicast, [TAKO_BOOT_MAGIC 4 bytes]: reboot into the USB
+                             // bootloader (from Sumi, for flashing). The emulator's
+                             // drive appears on the computer it's plugged into.
     TAKO_MSG_PING  = 0x20,   // unicast, payload <= TAKO_PING_MAX: link test. The emulator
                              // answers with a PONG on its return line.
     TAKO_MSG_HOST  = 0x30,   // a Sumi message (tako_host_proto.h), first 4+len bytes
@@ -43,6 +46,8 @@ enum {
                              // payload, then [crc_err lo, hi][frames_ok lo, hi]: the
                              // emulator's bus RX counters (u16, wrapping).
 };
+
+#define TAKO_BOOT_MAGIC     "BOOT"   // so no corrupted frame can do it
 
 // Return line (emulator GP0, UART0 TX, same baud as the bus): one wire per
 // emulator to the reader, so no contention. Same frame format as the bus.
