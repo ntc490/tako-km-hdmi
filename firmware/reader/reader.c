@@ -163,12 +163,11 @@ enum { SRC_IGNORE = 0, SRC_KBD, SRC_MOUSE };
 typedef struct {
     uint8_t src;            // SRC_*
     bool    has_report_id;  // descriptor uses report IDs -> byte 0 is the ID
+    uint16_t vid, pid;      // for the log
+    volatile uint32_t empty, reports;   // core1 counts since mount, core0 logs (empty_task)
 } hid_itf_t;
 
 static hid_itf_t hid_itf[CFG_TUH_DEVICE_MAX + 1][CFG_TUH_HID];
-
-static volatile uint32_t empty_reports;     // core1 counts, core0 logs (empty_task)
-static volatile uint8_t  empty_dev, empty_inst;
 
 static hid_itf_t *itf_slot(uint8_t dev, uint8_t inst) {
     if (dev > CFG_TUH_DEVICE_MAX || inst >= CFG_TUH_HID) return NULL;
@@ -224,6 +223,8 @@ static void send_tick(void) {
 static int last_host = 0;                  // for ";" (toggle back)
 static bool desk_dirty;                    // active host changed: send HM_DESK
 
+static uint32_t switch_ms;                   // when the keyboard last changed hosts (for the log)
+
 static void switch_to_host(int k) {
     if (k < 0 || k >= N_HOSTS) return;
     if (k == active_host) {                  // "you're already on k"
@@ -241,6 +242,7 @@ static void switch_to_host(int k) {
     LOG("[hk] switch host %d -> %d\n", active_host + 1, k + 1);
     last_host = active_host;
     active_host = k;
+    switch_ms = to_ms_since_boot(get_absolute_time());
     memset(host_kbd[k], 0xFF, TAKO_KBD_LEN);  // unknown: the first report always goes through
     send_tick();   // tell emulators who's selected now — don't wait for the periodic tick
     desk_dirty = true;                       // and the apps (send_desk is defined later)
@@ -327,6 +329,7 @@ static void host_result(int host, uint8_t seq, uint8_t req, uint8_t code) {
     uint8_t p[2] = { req, code };
     host_send((uint8_t)host, HM_RESULT, seq, p, 2);
 }
+
 
 // The slot. Replaced by every upload; never written to flash.
 static uint8_t  slot[TAKO_SLOT_MAX];
@@ -1240,16 +1243,73 @@ static void trace_drain(void) {
 static inline void trace_drain(void) {}
 #endif
 
-// Empty reports (see tuh_hid_report_received_cb): say so every 10 s while they
-// come, so the state that used to need a replug shows in the log.
+// Empty reports (see tuh_hid_report_received_cb), per interface. Each run's
+// start and end are logged with the time since boot, to line up with whatever
+// was logged just before (a host switch, a computer asleep, a replug). Every
+// 10 s while any run lasts, a line per interface shows whether they all went
+// empty at once, and whether real reports still get through.
+#define EMPTY_TICK_MS  1000
+#define EMPTY_SUM_MS   10000
+#define N_DEV          (CFG_TUH_DEVICE_MAX + 1)
+
+static void log_secs(uint32_t ms) {
+    LOG("%lu.%03lu s", (unsigned long)(ms / 1000), (unsigned long)(ms % 1000));
+}
+
+static void log_itf(uint8_t d, uint8_t i, const hid_itf_t *t) {
+    static const char *name[] = { "ignored", "kbd", "mouse" };
+    LOG("dev %u itf %u (%04X:%04X %s)", d, i, t->vid, t->pid, name[t->src < 3 ? t->src : 0]);
+}
+
 static void empty_task(uint32_t now) {
-    static uint32_t last_ms, last_n;
-    if ((uint32_t)(now - last_ms) < 10000) return;
-    last_ms = now;
-    uint32_t n = empty_reports;
-    if (n != last_n) LOG("[usb] dropped %lu empty reports in 10 s (last: dev %u itf %u)\n",
-                         (unsigned long)(n - last_n), empty_dev, empty_inst);
-    last_n = n;
+    static uint32_t tick_ms, sum_ms;
+    static uint32_t seen[N_DEV][CFG_TUH_HID];               // empty count at the last tick
+    static uint32_t sum_e[N_DEV][CFG_TUH_HID], sum_r[N_DEV][CFG_TUH_HID];
+    static uint32_t run_n[N_DEV][CFG_TUH_HID], run_ms[N_DEV][CFG_TUH_HID];
+    static bool     running[N_DEV][CFG_TUH_HID];
+    if ((uint32_t)(now - tick_ms) < EMPTY_TICK_MS) return;
+    tick_ms = now;
+
+    bool any = false;
+    for (uint8_t d = 0; d < N_DEV; d++) for (uint8_t i = 0; i < CFG_TUH_HID; i++) {
+        hid_itf_t *t = &hid_itf[d][i];
+        uint32_t e = t->empty, r = t->reports;
+        bool mounted = t->src != SRC_IGNORE;
+        if (e < seen[d][i] || r < sum_r[d][i]) {            // remounted: counts restarted
+            seen[d][i] = sum_e[d][i] = sum_r[d][i] = 0;
+        }
+        uint32_t n = e - seen[d][i];
+        seen[d][i] = e;
+        if (n && !running[d][i]) {
+            running[d][i] = true; run_n[d][i] = 0; run_ms[d][i] = now;
+            LOG("[usb] "); log_secs(now); LOG(": empty reports start, "); log_itf(d, i, t);
+            LOG(", %lu in 1 s; host %d, switched ", (unsigned long)n, active_host + 1);
+            log_secs(now - switch_ms); LOG(" ago\n");
+        }
+        if (running[d][i]) {
+            run_n[d][i] += n;
+            if (!n || !mounted) {
+                running[d][i] = false;
+                LOG("[usb] "); log_secs(now); LOG(": empty reports %s, ", mounted ? "stop" : "end (unplugged)");
+                log_itf(d, i, t);
+                LOG(", %lu over ", (unsigned long)run_n[d][i]); log_secs(now - run_ms[d][i]); LOG("\n");
+            }
+        }
+        any |= running[d][i];
+    }
+
+    if ((uint32_t)(now - sum_ms) < EMPTY_SUM_MS) return;
+    sum_ms = now;
+    for (uint8_t d = 0; d < N_DEV; d++) for (uint8_t i = 0; i < CFG_TUH_HID; i++) {
+        hid_itf_t *t = &hid_itf[d][i];
+        uint32_t e = t->empty, r = t->reports;
+        if (any && t->src != SRC_IGNORE) {
+            LOG("[usb] 10 s: "); log_itf(d, i, t);
+            LOG(": %lu empty, %lu real\n", (unsigned long)(e - sum_e[d][i]),
+                (unsigned long)(r - sum_r[d][i]));
+        }
+        sum_e[d][i] = e; sum_r[d][i] = r;
+    }
 }
 
 static void app_loop(void) {
@@ -1349,8 +1409,14 @@ void tuh_hid_mount_cb(uint8_t dev, uint8_t inst,
     uint8_t src = classify(dev, inst, desc, desc_len, &rid);
     uint8_t itf_proto = tuh_hid_interface_protocol(dev, inst);
 
+    uint16_t vid = 0, pid = 0;
+    tuh_vid_pid_get(dev, &vid, &pid);
     hid_itf_t *slot = itf_slot(dev, inst);
-    if (slot) { slot->src = src; slot->has_report_id = rid; }
+    if (slot) {
+        slot->src = src; slot->has_report_id = rid;
+        slot->vid = vid; slot->pid = pid;
+        slot->empty = 0; slot->reports = 0;
+    }
 
     // NO control transfers in here (no tuh_hid_set_protocol etc.). This callback
     // runs mid-enumeration: as soon as it returns, TinyUSB configures the NEXT
@@ -1362,8 +1428,6 @@ void tuh_hid_mount_cb(uint8_t dev, uint8_t inst,
 
     evt_t ev = { .ev = EV_MOUNT, .src = src, .dev = dev, .inst = inst,
                  .itf_proto = itf_proto, .has_report_id = rid, .len = 4 };
-    uint16_t vid = 0, pid = 0;
-    tuh_vid_pid_get(dev, &vid, &pid);
     ev.data[0] = (uint8_t)vid; ev.data[1] = (uint8_t)(vid >> 8);
     ev.data[2] = (uint8_t)pid; ev.data[3] = (uint8_t)(pid >> 8);
     queue_try_add(&evt_q, &ev);
@@ -1403,15 +1467,14 @@ void tuh_hid_report_received_cb(uint8_t dev, uint8_t inst,
     // A report with no data (or just its ID). Seen streaming from every device
     // at once, every poll, until a replug: padded out, each one read as "all
     // keys / buttons released", which doubled fast-typed letters and kept the
-    // hosts awake. Count them for the log, and drop them.
+    // hosts awake. Count them for the log (empty_task), and drop them.
     if (slot && slot->src != SRC_IGNORE && len <= (slot->has_report_id ? 1u : 0u)) {
-        empty_reports++;
-        empty_dev = dev;
-        empty_inst = inst;
+        slot->empty++;
         tuh_hid_receive_report(dev, inst);
         return;
     }
     if (slot && slot->src != SRC_IGNORE) {
+        slot->reports++;
         evt_t ev = { .ev = EV_REPORT, .src = slot->src, .dev = dev, .inst = inst,
                      .has_report_id = slot->has_report_id };
         ev.len = (len > sizeof ev.data) ? (uint8_t)sizeof ev.data : (uint8_t)len;
