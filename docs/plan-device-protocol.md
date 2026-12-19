@@ -17,7 +17,7 @@ Pulled out on its own, the same idea is useful to any small USB gadget that
 wants to talk to an app on the computer:
 
 - **The Kubocho** (QMK) could answer "get pedometer", so its own key counts
-  show up in Sumi or `sumi-stats` even when it isn't plugged into Tako.
+  show up in Sumi or `sumi stats` even when it isn't plugged into Tako.
 - **Tako** would answer the same basic questions as anything else (what are
   you, what firmware, reboot to the bootloader) plus its own: HID devices on
   the reader, the HDMI matrix, keep-awake, the clipboard slot.

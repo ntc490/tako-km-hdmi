@@ -1,7 +1,7 @@
 # Plan: `sumi` the command, `sumi-ui` the tray app (WIP)
 
-> **WIP: not ready to build.** Drafted 2026-12-18. Decisions are folded in
-> below; nothing is built yet.
+> **WIP.** Drafted 2026-12-18. Decisions are folded in below. Step 1 of
+> [the order of work](#order-of-work) is built.
 
 ## Why
 
@@ -101,7 +101,7 @@ The new queries are natural first features for `plan-device-protocol.md`.
 ## Order of work
 
 1. **Rename and the offline commands**: `sumi stats`, `sumi tui`, `sumi-ui`
-   for the tray. Small and safe.
+   for the tray. **Done 2026-12-18.**
 2. **Split out the daemon** and the socket API; the tray becomes a client.
    The big step: the clipboard and keep-awake logic moves out of the Qt app.
 3. **`pbcopy` / `pbpaste`**: existing protocol, through the daemon.

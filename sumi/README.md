@@ -1,8 +1,8 @@
 # Sumi (墨)
 
-A tray app for every computer on [Tako](../README.md). It shares a clipboard
-across the desk and shows and sets the desk mode, over Tako's own USB link (no
-network).
+A tray app (`sumi-ui`) and a command line (`sumi`) for every computer on
+[Tako](../README.md). It shares a clipboard across the desk and shows and sets
+the desk mode, over Tako's own USB link (no network).
 
 - **Hyper+C** on any computer: copy what's on its clipboard into Tako.
 - **Hyper+V** on any computer: paste it there.
@@ -57,19 +57,22 @@ The window shows today's keys, clicks and active time, with a breakdown by
 computer. Each Sumi records the whole desk, so any computer that was running
 Sumi has the full picture.
 
-`sumi-stats` reports on the history (Sumi needn't be running; plain text, so it
-works over SSH too):
+`sumi stats` reports on the history (the tray needn't be running; plain text,
+so it works over SSH too):
 
 ```sh
-sumi-stats                  # today, hour by hour, vs. yesterday and the last 7 days
-sumi-stats week             # this week day by day, vs. the weeks before
-sumi-stats month            # this month week by week, vs. the months before
-sumi-stats year             # this year month by month
-sumi-stats week --ago 1     # last week (any view; 2 = the one before ...)
-sumi-stats --hosts          # add the split by computer
-sumi-stats --bars active    # bars for active time (or clicks) instead of keys
-sumi-stats --tui            # browse: d/w/m/y, ←/→ older/newer, h, b, q
+sumi stats                  # today, hour by hour, vs. yesterday and the last 7 days
+sumi stats week             # this week day by day, vs. the weeks before
+sumi stats month            # this month week by week, vs. the months before
+sumi stats year             # this year month by month
+sumi stats week --ago 1     # last week (any view; 2 = the one before ...)
+sumi stats --hosts          # add the split by computer
+sumi stats --bars active    # bars for active time (or clicks) instead of keys
+sumi tui                    # browse: d/w/m/y, ←/→ older/newer, h, b, q
 ```
+
+`sumi-stats` still works (with `--tui`) as the old name, for now. More `sumi`
+commands are planned: [docs/plan-sumi-cli.md](../docs/plan-sumi-cli.md).
 
 Weeks, months and years compare per day, so a period still in progress is
 compared fairly. Stretches Sumi never saw (no Sumi running for over a day, or
@@ -87,8 +90,9 @@ Needs Python 3.11+, and on Linux `wl-clipboard` (Wayland).
 ```
 cd sumi
 python3 -m venv .venv
-.venv/bin/pip install -e .
-.venv/bin/sumi            # -v for debug logging
+.venv/bin/pip install -e '.[ui]'    # without [ui]: the command line only, no Qt
+.venv/bin/sumi-ui                   # the tray app; -v for debug logging
+.venv/bin/sumi stats                # the command line
 ```
 
 - **Linux:** install the udev rule once, so your session can open Tako's
@@ -137,7 +141,7 @@ Hyper+C / Hyper+V; `python -m sumi.locktime`.
 
 Every computer runs Sumi from its own git checkout. The install above is
 editable (`pip install -e .` points the venv at `src/`), so updating is just
-`git pull` and restarting Sumi, on any platform. Run `.venv/bin/pip install -e .`
+`git pull` and restarting Sumi, on any platform. Run `.venv/bin/pip install -e '.[ui]'`
 again only when `pyproject.toml` gains a dependency or a command; rebuild the
 venv if Python itself is upgraded under it. On Linux, copy the udev rule again
 if `platform/70-tako-sumi.rules` changes. Firmware is separate: Sumi warns once

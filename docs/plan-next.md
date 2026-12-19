@@ -9,8 +9,8 @@ mute is RAM only (back on after a reader power cycle) to avoid a flash write
 stalling the USB host. **§2 pedometer built 2026-12-15** (host protocol v6):
 reader counts, `HM_STATS` / `HM_HISTORY` through each emulator's existing
 relay (no emulator change), Sumi history in SQLite and a tray line. Not yet
-built: break reminders and a charts window (the `sumi-stats` report and its
-TUI cover day / week / month / year comparisons). **§6 popover built
+built: break reminders and a charts window (the `sumi stats` report and
+`sumi tui` cover day / week / month / year comparisons). **§6 popover built
 2026-12-15:** one Sumi window on every platform, opened by any click on the
 icon (on macOS it drops down under the menu-bar icon), with the desk mode
 behind a Change ▾ dropdown; clicking a computer to switch to it isn't in yet.

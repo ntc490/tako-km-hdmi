@@ -1,15 +1,15 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (c) 2026 Nathan Crapo
-"""Pedometer report: `sumi-stats` or `python -m sumi.report`.
+"""Pedometer report: `sumi stats` and `sumi tui` (also `sumi-stats`).
 
-    sumi-stats                  today, hour by hour, vs. yesterday and the week
-    sumi-stats week             this week day by day, vs. last week
-    sumi-stats month            this month week by week, vs. last month
-    sumi-stats year             this year month by month, vs. last year
-    sumi-stats week --ago 1     last week (any view)
-    sumi-stats --hosts          add the split by computer
-    sumi-stats --bars clicks    bars for clicks or active time instead of keys
-    sumi-stats --tui            browse it: d/w/m/y, arrows, h, b, q
+    sumi stats                  today, hour by hour, vs. yesterday and the week
+    sumi stats week             this week day by day, vs. last week
+    sumi stats month            this month week by week, vs. last month
+    sumi stats year             this year month by month, vs. last year
+    sumi stats week --ago 1     last week (any view)
+    sumi stats --hosts          add the split by computer
+    sumi stats --bars clicks    bars for clicks or active time instead of keys
+    sumi tui                    browse it: d/w/m/y, arrows, h, b, q
 
 Reads the history Sumi keeps (pedometer.py); Sumi needn't be running. Plain
 text, no Qt, so it works over SSH and the same on every platform. Stretches
@@ -276,25 +276,37 @@ def tui(ped: Pedometer, view: str, ago: int, hosts: bool, bars: str, config: dic
     curses.wrapper(run)
 
 
-def main(argv: list[str] | None = None) -> None:
-    ap = argparse.ArgumentParser(prog="sumi-stats", description="Keyboard pedometer report from Sumi's history.")
+def add_args(ap: argparse.ArgumentParser) -> None:
+    """The report's options, shared by `sumi stats`, `sumi tui` and `sumi-stats`."""
     ap.add_argument("view", nargs="?", default="day", choices=VIEWS + ("today",))
     ap.add_argument("--ago", type=int, default=0, metavar="N", help="N periods back (1 = yesterday / last week ...)")
     ap.add_argument("--hosts", action="store_true", help="split by computer")
     ap.add_argument("--bars", default="keys", choices=METRICS)
-    ap.add_argument("--tui", action="store_true", help="browse interactively")
     ap.add_argument("--db", help="pedometer.db to read (default: Sumi's)")
-    args = ap.parse_args(argv)
+
+
+def run(args: argparse.Namespace, interactive: bool) -> int:
     view = "day" if args.view == "today" else args.view
     ped = Pedometer(args.db)
     config = load_config()
-    if args.tui:
+    if interactive:
         tui(ped, view, max(0, args.ago), args.hosts, args.bars, config)
-        return
+        return 0
     enc = (sys.stdout.encoding or "").lower()
     print("\n".join(render(ped, view, max(0, args.ago), args.hosts, args.bars, config,
                            ascii_only="utf" not in enc)))
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    """`sumi-stats`: kept as an alias of `sumi stats` / `sumi tui` for now."""
+    ap = argparse.ArgumentParser(prog="sumi-stats", description="Keyboard pedometer report from Sumi's history "
+                                 "(now `sumi stats` / `sumi tui`).")
+    add_args(ap)
+    ap.add_argument("--tui", action="store_true", help="browse interactively (`sumi tui`)")
+    args = ap.parse_args(argv)
+    return run(args, args.tui)
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

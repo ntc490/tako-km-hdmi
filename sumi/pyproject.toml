@@ -2,14 +2,18 @@
 [project]
 name = "sumi"
 version = "0.1.0"
-description = "Tray app for the Tako KM switch: shared clipboard over Tako's USB link"
+description = "Command line and tray app for the Tako KM switch"
 requires-python = ">=3.11"
 license = "GPL-3.0-or-later"
-dependencies = ["PySide6>=6.6", "hidapi>=0.14"]
+dependencies = ["hidapi>=0.14"]
+
+[project.optional-dependencies]
+ui = ["PySide6>=6.6"]          # the tray app, sumi-ui: pip install -e '.[ui]'
 
 [project.scripts]
-sumi = "sumi.__main__:main"
-sumi-stats = "sumi.report:main"
+sumi = "sumi.cli:main"
+sumi-ui = "sumi.ui:main"
+sumi-stats = "sumi.report:main"   # old name for `sumi stats` / `sumi tui`
 
 [build-system]
 requires = ["setuptools>=68"]
