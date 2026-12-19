@@ -164,9 +164,14 @@ enum { SRC_IGNORE = 0, SRC_KBD, SRC_MOUSE };
 typedef struct {
     uint8_t src;            // SRC_*
     bool    has_report_id;  // descriptor uses report IDs -> byte 0 is the ID
-    uint16_t vid, pid;      // for the log
+    bool    mounted;        // between mount and umount (src may still be IGNORE)
+    uint8_t itf_proto;      // HID_ITF_PROTOCOL_*
+    uint16_t vid, pid;      // for the log and DP HID LIST
     volatile uint32_t empty, reports;   // core1 counts since mount, core0 logs (empty_task)
 } hid_itf_t;
+
+// Since-boot counters for DP diagnostics (DIAG_*). Written by core1, read by core0.
+static volatile uint32_t diag_evt_drops, diag_failed_polls, diag_kbd_reports, diag_mouse_reports;
 
 static hid_itf_t hid_itf[CFG_TUH_DEVICE_MAX + 1][CFG_TUH_HID];
 
@@ -196,12 +201,26 @@ static volatile int mounted_count = 0;   // HID interfaces we're listening to (f
 
 // ----------------------------------------------------------------------- bus --
 static uint8_t host_kbd[N_HOSTS][TAKO_KBD_LEN];    // last keyboard report each host got
+static uint8_t input_seq[N_HOSTS];                 // next KBD/MOUSE seq per emulator
 
 static void bus_send(uint8_t addr, uint8_t type, const uint8_t *payload, uint8_t len) {
     if (len > TAKO_MAX_PAYLOAD) len = TAKO_MAX_PAYLOAD;
     if (type == TAKO_MSG_KBD && addr < N_HOSTS) {
         memset(host_kbd[addr], 0, TAKO_KBD_LEN);
         memcpy(host_kbd[addr], payload, len < TAKO_KBD_LEN ? len : TAKO_KBD_LEN);
+    }
+    // KBD/MOUSE: the report at its fixed length, then a seq so the emulator can
+    // count frames it missed. 0 only on the first frame after boot (the emulator
+    // restarts its count); then 1..255.
+    uint8_t in[TAKO_KBD_LEN + 1];
+    if ((type == TAKO_MSG_KBD || type == TAKO_MSG_MOUSE) && addr < N_HOSTS) {
+        uint8_t fixed = type == TAKO_MSG_KBD ? TAKO_KBD_LEN : TAKO_MOUSE_LEN;
+        memset(in, 0, sizeof in);
+        memcpy(in, payload, len < fixed ? len : fixed);
+        in[fixed] = input_seq[addr];
+        input_seq[addr] = input_seq[addr] == 255 ? 1 : (uint8_t)(input_seq[addr] + 1);
+        payload = in;
+        len = (uint8_t)(fixed + 1);
     }
     uint8_t f[4 + TAKO_MAX_PAYLOAD + 1];
     f[0] = TAKO_START;
@@ -311,28 +330,41 @@ static void return_lines_init(void) {
 // upload its clipboard, Hyper+V asks it to download the slot, set its clipboard
 // and request the paste chord, which the reader then types.
 static uint32_t app_seen_ms[N_HOSTS];          // last HELLO from each host's app
+static uint8_t  app_os[N_HOSTS];               // its OS letter from HELLO ('L', 'M', 'W')
 
 static bool app_present(int host, uint32_t now) {
     return app_seen_ms[host] && (uint32_t)(now - app_seen_ms[host]) < HM_APP_TIMEOUT_MS;
 }
 
-static void host_send(uint8_t addr, uint8_t type, uint8_t seq, const uint8_t *pl, uint8_t len) {
-    uint8_t m[HM_HDR_LEN + HM_MAX_PAYLOAD] = { type, seq, 0, len };
+// One DP message (protocol/spec.md) to one app, or TAKO_ADDR_BROADCAST.
+static void dp_send(uint8_t addr, uint8_t feat, uint8_t cmd, uint8_t seq, uint8_t flags,
+                    const uint8_t *pl, uint8_t len) {
+    uint8_t m[DP_HDR_LEN + HM_MAX_PAYLOAD] = { feat, cmd, seq, flags, len };
     if (len > HM_MAX_PAYLOAD) return;
-    if (len) memcpy(&m[HM_HDR_LEN], pl, len);
-    bus_send(addr, TAKO_MSG_HOST, m, (uint8_t)(HM_HDR_LEN + len));
+    if (len) memcpy(&m[DP_HDR_LEN], pl, len);
+    bus_send(addr, TAKO_MSG_HOST, m, (uint8_t)(DP_HDR_LEN + len));
 }
 
-static void send_desk(uint8_t addr);           // desk-mode section, below
-static void send_hosts(uint8_t addr, uint32_t now);   // keep-awake section, below
-
-static void host_result(int host, uint8_t seq, uint8_t req, uint8_t code) {
-    uint8_t p[2] = { req, code };
-    host_send((uint8_t)host, HM_RESULT, seq, p, 2);
+// A reply to request seq, or (seq 0) the same message as an event.
+static void answer(uint8_t addr, uint8_t feat, uint8_t cmd, uint8_t seq, bool more,
+                   const uint8_t *pl, uint8_t len) {
+    uint8_t f = seq ? (uint8_t)(DP_F_REPLY | (more ? DP_F_MORE : 0)) : DP_F_EVENT;
+    dp_send(addr, feat, cmd, seq, f, pl, len);
 }
 
-// Bootloader on request from Sumi (HM_BOOTLOADER), for flashing without
-// reaching the BOOTSEL buttons. Delayed so the RESULT reaches the app and the
+static void reply_ok(int host, uint8_t feat, uint8_t cmd, uint8_t seq) {
+    if (seq) dp_send((uint8_t)host, feat, cmd, seq, DP_F_REPLY, NULL, 0);
+}
+
+static void reply_err(int host, uint8_t feat, uint8_t cmd, uint8_t seq, uint8_t code) {
+    if (seq) dp_send((uint8_t)host, feat, cmd, seq, DP_F_REPLY | DP_F_ERROR, &code, 1);
+}
+
+static void send_desk(uint8_t addr, uint8_t seq);           // desk-mode section, below
+static void send_hosts(uint8_t addr, uint8_t seq, uint32_t now);   // keep-awake section, below
+
+// Bootloader on request from Sumi (DP core BOOTLOADER), for flashing without
+// reaching the BOOTSEL buttons. Delayed so the reply reaches the app and the
 // sound plays before the target goes quiet.
 #define BOOT_DELAY_MS  400
 static int      boot_target = -1;          // emulator index, HM_BOOT_READER, or -1
@@ -360,26 +392,28 @@ static bool     slot_valid;
 static uint32_t slot_id, slot_size, slot_crc, slot_text_len, slot_ms;
 static uint8_t  slot_format, slot_origin;
 static int      up_host = -1;                  // upload in progress from this host
+static uint8_t  up_seq;                        // its BEGIN's seq: the one reply uses it
 static uint32_t up_got;
 
-static void send_slot(uint8_t addr, uint32_t now) {
+static void send_slot(uint8_t addr, uint8_t seq, uint32_t now) {
     uint8_t p[22] = {0};
     if (slot_valid) {
-        hm_put32(&p[0], slot_id);
-        hm_put32(&p[4], slot_size);
-        hm_put32(&p[8], slot_crc);
+        dp_put32(&p[0], slot_id);
+        dp_put32(&p[4], slot_size);
+        dp_put32(&p[8], slot_crc);
         p[12] = slot_format;
-        hm_put32(&p[13], slot_text_len);
+        dp_put32(&p[13], slot_text_len);
         p[17] = slot_origin;
-        hm_put32(&p[18], (now - slot_ms) / 1000u);
+        dp_put32(&p[18], (now - slot_ms) / 1000u);
     }
-    host_send(addr, HM_SLOT, 0, p, sizeof p);
+    answer(addr, DP_FEAT_CLIP, DP_CLIP_GET, seq, false, p, sizeof p);
 }
 
 // Downloads: one chunk every DL_PERIOD_US, round-robin over hosts, so the bus
 // never outruns an emulator's USB IN endpoint (one 64-byte report per ms).
 #define DL_PERIOD_US 2000
 static bool     dl_active[N_HOSTS];
+static uint8_t  dl_seq[N_HOSTS];               // the FETCH being answered
 static uint32_t dl_off[N_HOSTS];
 static uint64_t dl_next_us;
 
@@ -394,10 +428,11 @@ static void download_task(void) {
         uint8_t p[4 + HM_CHUNK];
         uint32_t n = slot_size - dl_off[h];
         if (n > HM_CHUNK) n = HM_CHUNK;
-        hm_put32(p, dl_off[h]);
+        dp_put32(p, dl_off[h]);
         memcpy(&p[4], &slot[dl_off[h]], n);
-        host_send((uint8_t)h, HM_SLOT_DATA, 0, p, (uint8_t)(4 + n));
         dl_off[h] += n;
+        answer((uint8_t)h, DP_FEAT_CLIP, DP_CLIP_FETCH, dl_seq[h], dl_off[h] < slot_size,
+               p, (uint8_t)(4 + n));
         if (dl_off[h] >= slot_size) {
             dl_active[h] = false;
             LOG("[clip] host %d downloaded %lu bytes\n", h + 1, (unsigned long)slot_size);
@@ -409,30 +444,31 @@ static void download_task(void) {
 }
 
 // ---- pedometer: STATS and paced HISTORY (stats.c) ------------------------------
-static void send_stats(uint8_t host) {
+static void send_stats(uint8_t host, uint8_t seq) {
     for (int first = 0; first < N_HOSTS; first += HM_STATS_PER_MSG) {
         uint8_t p[14 + HM_STATS_PER_MSG * 16];
-        hm_put32(&p[0], stats_boot_id());
-        hm_put32(&p[4], stats_minute());
-        hm_put32(&p[8], to_ms_since_boot(get_absolute_time()) / 1000u);
+        dp_put32(&p[0], stats_boot_id());
+        dp_put32(&p[4], stats_minute());
+        dp_put32(&p[8], to_ms_since_boot(get_absolute_time()) / 1000u);
         p[12] = (uint8_t)first;
         p[13] = HM_STATS_PER_MSG;
         for (int i = 0; i < HM_STATS_PER_MSG; i++) {
             const stats_totals_t *t = stats_totals(first + i);
             uint8_t *e = &p[14 + i * 16];
-            hm_put32(&e[0], t->keys);
-            hm_put32(&e[4], t->clicks);
-            hm_put32(&e[8], t->wheel);
-            hm_put32(&e[12], t->motion);
+            dp_put32(&e[0], t->keys);
+            dp_put32(&e[4], t->clicks);
+            dp_put32(&e[8], t->wheel);
+            dp_put32(&e[12], t->motion);
         }
-        host_send(host, HM_STATS, 0, p, sizeof p);
+        answer(host, DP_FEAT_PEDOMETER, DP_PED_STATS, seq,
+               first + HM_STATS_PER_MSG < N_HOSTS, p, sizeof p);
     }
 }
 
 // One history transfer at a time; it shares the bus with clip downloads, so it
 // only sends while none is running, at the same pace.
 static int      hist_host = -1;
-static uint32_t hist_minute;            // next minute to look at
+static uint8_t  hist_seq;static uint32_t hist_minute;            // next minute to look at
 static int      hist_next_h;            // next host within that minute
 static uint64_t hist_next_us;
 
@@ -454,17 +490,18 @@ static void history_task(void) {
         for (; hist_next_h < STATS_HOSTS && n < HM_HIST_PER_MSG; hist_next_h++) {
             if (!keys[hist_next_h] && !clicks[hist_next_h]) continue;
             uint8_t *e = &p[6 + n++ * HM_HIST_ENTRY];
-            hm_put32(e, m);
+            dp_put32(e, m);
             e[4] = (uint8_t)hist_next_h;
             e[5] = (uint8_t)keys[hist_next_h];   e[6] = (uint8_t)(keys[hist_next_h] >> 8);
             e[7] = (uint8_t)clicks[hist_next_h]; e[8] = (uint8_t)(clicks[hist_next_h] >> 8);
         }
         if (hist_next_h >= STATS_HOSTS) { hist_minute++; hist_next_h = 0; }
     }
-    hm_put32(p, stats_boot_id());
+    dp_put32(p, stats_boot_id());
     p[4] = done ? HIST_DONE : 0;
     p[5] = n;
-    host_send((uint8_t)hist_host, HM_HISTORY, 0, p, (uint8_t)(6 + n * HM_HIST_ENTRY));
+    answer((uint8_t)hist_host, DP_FEAT_PEDOMETER, DP_PED_HISTORY, hist_seq, !done,
+           p, (uint8_t)(6 + n * HM_HIST_ENTRY));
     if (done) hist_host = -1;
 }
 
@@ -553,107 +590,100 @@ static bool paste_chord_ok(uint8_t mods, uint8_t key) {
     }
 }
 
-static void host_msg(int host, const uint8_t *m, uint8_t len, uint32_t now) {
-    if (len < HM_HDR_LEN || HM_HDR_LEN + m[3] > len) return;
-    uint8_t type = m[0], seq = m[1], n = m[3];
-    const uint8_t *p = &m[HM_HDR_LEN];
+static void send_diag(uint8_t host, uint8_t seq, uint32_t now);       // below
+static void send_emulators(uint8_t host, uint8_t seq, uint32_t now);  // below
+static void send_hid_list(uint8_t host, uint8_t seq);                  // below
 
-    switch (type) {
-    case HM_HELLO: {
+static void send_hello(int host, uint8_t seq) {
+    static const uint8_t feats[] = TAKO_FEATURES;
+    uint8_t p[11 + sizeof feats] = { DP_PROTO_VERSION, HM_REPORT_LEN,
+                                     TAKO_FW_MAJOR, TAKO_FW_MINOR, TAKO_FW_PATCH };
+    dp_put32(&p[5], TAKO_FW_BUILD);
+    p[9] = sizeof feats / 2;
+    memcpy(&p[10], feats, sizeof feats);
+    answer((uint8_t)host, DP_FEAT_CORE, DP_CORE_HELLO, seq, false, p, (uint8_t)(10 + sizeof feats));
+}
+
+static void core_msg(int host, uint8_t cmd, uint8_t seq, const uint8_t *p, uint8_t n, uint32_t now) {
+    switch (cmd) {
+    case DP_CORE_HELLO: {
         bool was = app_present(host, now);
         app_seen_ms[host] = now ? now : 1;
+        app_os[host] = n > 1 ? p[1] : 0;
         if (!was) LOG("[sumi] app up on host %d (proto %u, os %c)\n", host + 1,
-                      n > 0 ? p[0] : 0, n > 1 ? p[1] : '?');
-        uint8_t ack[3] = { TAKO_HOST_PROTO_VERSION, (uint8_t)host, N_HOSTS };
-        host_send((uint8_t)host, HM_HELLO_ACK, seq, ack, sizeof ack);
-        send_slot((uint8_t)host, now);
-        send_desk((uint8_t)host);
-        send_hosts((uint8_t)host, now);
+                      n > 0 ? p[0] : 0, n > 1 && p[1] ? p[1] : '?');
+        send_hello(host, seq);
+        // New to us (an app started, or this reader just booted under a running
+        // one, which the app can't tell): send what it shows. A starting app
+        // also asks for it.
+        if (was) break;
+        send_slot((uint8_t)host, 0, now);
+        send_desk((uint8_t)host, 0);
+        send_hosts((uint8_t)host, 0, now);
         break;
     }
-    case HM_GET_HOSTS:
-        send_hosts((uint8_t)host, now);
+    case DP_CORE_PING:                         // normally the emulator answers this
+        answer((uint8_t)host, DP_FEAT_CORE, DP_CORE_PING, seq, false, p, n);
         break;
-    case HM_SET_AWAKE: {
-        if (n < 2 || p[0] >= N_HOSTS) return;
-        uint8_t on = p[1] != 0;
-        LOG("[sumi] host %d asks: keep host %d awake %s\n", host + 1, p[0] + 1, on ? "on" : "off");
-        bus_send(p[0], TAKO_MSG_WAKE, &on, 1);
-        host_result(host, seq, type, HR_OK);
+    case DP_CORE_INFO: {
+        static const char name[] = "Tako";
+        answer((uint8_t)host, DP_FEAT_CORE, DP_CORE_INFO, seq, false,
+               (const uint8_t *)name, sizeof name - 1);
         break;
     }
-    case HM_SET_LOCK_TIME: {                   // for the sender's own emulator
-        if (n < 2) return;
-        bus_send((uint8_t)host, TAKO_MSG_LOCK_TIME, p, 2);
-        host_result(host, seq, type, HR_OK);
-        break;
-    }
-    case HM_GET_STATS:
-        send_stats((uint8_t)host);
-        break;
-    case HM_GET_HISTORY:
-        if (n < 4) return;
-        hist_host = host;
-        hist_minute = hm_get32(p);
-        hist_next_h = 0;
-        break;
-    case HM_BOOTLOADER: {
-        bool ok = n >= 5 && !memcmp(&p[1], TAKO_BOOT_MAGIC, 4) &&
-                  (p[0] < N_HOSTS || p[0] == HM_BOOT_READER) && boot_target < 0;
-        if (ok) {
-            boot_target = p[0];
-            boot_at = now + BOOT_DELAY_MS;
-            sound_play(SND_BOOT, 0);
-            LOG("[sumi] host %d asks: %s %d to the bootloader\n", host + 1,
-                p[0] == HM_BOOT_READER ? "reader" : "emulator", p[0] == HM_BOOT_READER ? 0 : p[0] + 1);
+    case DP_CORE_BOOTLOADER: {
+        if (n < 5 || memcmp(&p[1], DP_BOOT_MAGIC, 4) ||
+            !(p[0] < N_HOSTS || p[0] == HM_BOOT_READER)) {
+            reply_err(host, DP_FEAT_CORE, cmd, seq, DP_E_BAD_ARGS);
+            break;
         }
-        host_result(host, seq, type, ok ? HR_OK : HR_REFUSED);
+        if (boot_target >= 0) { reply_err(host, DP_FEAT_CORE, cmd, seq, DP_E_BUSY); break; }
+        boot_target = p[0];
+        boot_at = now + BOOT_DELAY_MS;
+        sound_play(SND_BOOT, 0);
+        LOG("[sumi] host %d asks: %s %d to the bootloader\n", host + 1,
+            p[0] == HM_BOOT_READER ? "reader" : "emulator", p[0] == HM_BOOT_READER ? 0 : p[0] + 1);
+        reply_ok(host, DP_FEAT_CORE, cmd, seq);
         break;
     }
-    case HM_SET_SOUND:
-        if (n < 1) return;
-        sound_set(p[0] != 0);
-        host_result(host, seq, type, HR_OK);
+    default:
+        reply_err(host, DP_FEAT_CORE, cmd, seq, DP_E_UNKNOWN_COMMAND);
+    }
+}
+
+static void clip_msg(int host, uint8_t cmd, uint8_t seq, const uint8_t *p, uint8_t n, uint32_t now) {
+    switch (cmd) {
+    case DP_CLIP_GET:
+        send_slot((uint8_t)host, seq, now);
         break;
-    case HM_GET_DESK:
-        send_desk((uint8_t)host);
-        break;
-    case HM_APPLY_MODE:
-        if (n < 1 || p[0] >= MODE_COUNT) return;
-        LOG("[sumi] host %d asks for mode %s\n", host + 1, matrix_mode_name(p[0]));
-        host_result(host, seq, type, matrix_apply_mode(p[0]) ? HR_OK : HR_BUSY);
-        break;
-    case HM_RELINK:
-        LOG("[sumi] host %d asks for a relink\n", host + 1);
-        host_result(host, seq, type, matrix_relink() ? HR_OK : HR_BUSY);
-        break;
-    case HM_CLIP_BEGIN: {
-        if (n < 17) return;
-        uint32_t size = hm_get32(&p[4]);
+    case DP_CLIP_BEGIN: {
+        if (n < 17) { reply_err(host, DP_FEAT_CLIP, cmd, seq, DP_E_BAD_ARGS); return; }
+        uint32_t size = dp_get32(&p[4]);
         if (size == 0 || size > TAKO_SLOT_MAX) {
-            host_result(host, seq, type, HR_TOO_BIG);
+            reply_err(host, DP_FEAT_CLIP, cmd, seq, DP_E_TOO_BIG);
             sound_play(SND_COPY_FAIL, 0);
             return;
         }
         for (int h = 0; h < N_HOSTS; h++) dl_active[h] = false;
         typeout_stop("stopped: new upload");
         slot_valid    = false;
-        slot_id       = hm_get32(&p[0]);
+        slot_id       = dp_get32(&p[0]);
         slot_size     = size;
-        slot_crc      = hm_get32(&p[8]);
+        slot_crc      = dp_get32(&p[8]);
         slot_format   = p[12];
-        slot_text_len = hm_get32(&p[13]);
+        slot_text_len = dp_get32(&p[13]);
         up_host = host;
+        up_seq  = seq;
         up_got  = 0;
         break;
     }
-    case HM_CLIP_DATA: {
+    case DP_CLIP_DATA: {                       // no reply of its own: BEGIN's comes at the end
         if (n < 4 || host != up_host) return;
-        uint32_t off = hm_get32(p), cnt = n - 4u;
+        uint32_t off = dp_get32(p), cnt = n - 4u;
         if (off != up_got || up_got + cnt > slot_size) {
             LOG("[clip] upload from host %d broke at %lu\n", host + 1, (unsigned long)up_got);
             up_host = -1;
-            host_result(host, seq, HM_CLIP_BEGIN, HR_BAD_DATA);
+            reply_err(host, DP_FEAT_CLIP, DP_CLIP_BEGIN, up_seq, DP_E_BAD_DATA);
             sound_play(SND_COPY_FAIL, 0);
             return;
         }
@@ -663,7 +693,7 @@ static void host_msg(int host, const uint8_t *m, uint8_t len, uint32_t now) {
         up_host = -1;
         if (hm_crc32(0, slot, slot_size) != slot_crc) {
             LOG("[clip] upload from host %d: CRC mismatch\n", host + 1);
-            host_result(host, seq, HM_CLIP_BEGIN, HR_BAD_DATA);
+            reply_err(host, DP_FEAT_CLIP, DP_CLIP_BEGIN, up_seq, DP_E_BAD_DATA);
             sound_play(SND_COPY_FAIL, 0);
             return;
         }
@@ -672,29 +702,31 @@ static void host_msg(int host, const uint8_t *m, uint8_t len, uint32_t now) {
         slot_ms     = now;
         LOG("[clip] slot <- host %d: %lu bytes (%lu chars)\n", host + 1,
             (unsigned long)slot_size, (unsigned long)slot_text_len);
-        host_result(host, seq, HM_CLIP_BEGIN, HR_OK);
+        reply_ok(host, DP_FEAT_CLIP, DP_CLIP_BEGIN, up_seq);
         sound_play(SND_COPY_OK, 0);
-        send_slot(TAKO_ADDR_BROADCAST, now);
+        send_slot(TAKO_ADDR_BROADCAST, 0, now);
         break;
     }
-    case HM_CLIP_FETCH:
-        if (n < 4 || !slot_valid || hm_get32(p) != slot_id) {
-            host_result(host, seq, type, HR_NO_SLOT);
+    case DP_CLIP_FETCH:
+        if (n < 4 || !slot_valid || dp_get32(p) != slot_id) {
+            reply_err(host, DP_FEAT_CLIP, cmd, seq, DP_E_NOT_FOUND);
             return;
         }
         dl_off[host] = 0;
+        dl_seq[host] = seq;
         dl_active[host] = true;
         break;
-    case HM_CLIP_CLEAR:
+    case DP_CLIP_CLEAR:
         slot_valid = false;
         LOG("[clip] slot cleared by host %d\n", host + 1);
-        send_slot(TAKO_ADDR_BROADCAST, now);
+        reply_ok(host, DP_FEAT_CLIP, cmd, seq);
+        send_slot(TAKO_ADDR_BROADCAST, 0, now);
         break;
-    case HM_INJECT:
+    case DP_CLIP_INJECT:
         if (n < 2 || host != paste_host || !paste_credits ||
             (int32_t)(now - paste_deadline) >= 0 || !paste_chord_ok(p[0], p[1])) {
             LOG("[clip] inject refused from host %d\n", host + 1);
-            host_result(host, seq, type, HR_REFUSED);
+            reply_err(host, DP_FEAT_CLIP, cmd, seq, DP_E_REFUSED);
             return;
         }
         paste_credits--;
@@ -707,27 +739,131 @@ static void host_msg(int host, const uint8_t *m, uint8_t len, uint32_t now) {
             inj_count = 1;
         }
         inj_deadline = now + 3000;
-        host_result(host, seq, type, HR_OK);
+        reply_ok(host, DP_FEAT_CLIP, cmd, seq);
         break;
     default:
-        break;                                 // unknown: newer app, ignore
+        reply_err(host, DP_FEAT_CLIP, cmd, seq, DP_E_UNKNOWN_COMMAND);
     }
 }
 
-// ---- keep-awake status from the emulators (TAKO_MSG_STATUS) -> HM_HOSTS ----
+// One DP message from host's app (protocol/spec.md). Replies go back to it.
+static void host_msg(int host, const uint8_t *m, uint8_t len, uint32_t now) {
+    if (len < DP_HDR_LEN || DP_HDR_LEN + m[DP_LEN] > len) return;
+    uint8_t feat = m[DP_FEATURE], cmd = m[DP_COMMAND], seq = m[DP_SEQ], n = m[DP_LEN];
+    const uint8_t *p = &m[DP_HDR_LEN];
+    if (m[DP_FLAGS] & (DP_F_REPLY | DP_F_EVENT)) return;   // apps only send requests
+
+#define ARGS(k) if (n < (k)) { reply_err(host, feat, cmd, seq, DP_E_BAD_ARGS); return; }
+    switch (feat) {
+    case DP_FEAT_CORE:
+        core_msg(host, cmd, seq, p, n, now);
+        return;
+    case DP_FEAT_CLIP:
+        clip_msg(host, cmd, seq, p, n, now);
+        return;
+    case DP_FEAT_DIAG:
+        if (cmd == DP_DIAG_COUNTERS) { send_diag((uint8_t)host, seq, now); return; }
+        break;
+    case DP_FEAT_HID:
+        if (cmd == DP_HID_LIST) { send_hid_list((uint8_t)host, seq); return; }
+        break;
+    case DP_FEAT_TAKO:
+        if (cmd == DP_TAKO_WHOAMI) {
+            uint8_t r[2] = { (uint8_t)host, N_HOSTS };
+            answer((uint8_t)host, feat, cmd, seq, false, r, 2);
+            return;
+        }
+        if (cmd == DP_TAKO_EMULATORS) { send_emulators((uint8_t)host, seq, now); return; }
+        break;
+    case DP_FEAT_PEDOMETER:
+        if (cmd == DP_PED_STATS) { send_stats((uint8_t)host, seq); return; }
+        if (cmd == DP_PED_HISTORY) {
+            ARGS(4);
+            if (hist_host >= 0 && hist_host != host)    // the old one ends unfinished
+                reply_err(hist_host, feat, cmd, hist_seq, DP_E_BUSY);
+            hist_host = host;
+            hist_seq = seq;
+            hist_minute = dp_get32(p);
+            hist_next_h = 0;
+            return;
+        }
+        break;
+    case DP_FEAT_DISPLAY:
+        switch (cmd) {
+        case DP_DISPLAY_GET:
+            send_desk((uint8_t)host, seq);
+            return;
+        case DP_DISPLAY_MODE:
+            ARGS(1);
+            if (p[0] >= MODE_COUNT) { reply_err(host, feat, cmd, seq, DP_E_BAD_ARGS); return; }
+            LOG("[sumi] host %d asks for mode %s\n", host + 1, matrix_mode_name(p[0]));
+            if (matrix_apply_mode(p[0])) reply_ok(host, feat, cmd, seq);
+            else reply_err(host, feat, cmd, seq, DP_E_BUSY);
+            return;
+        case DP_DISPLAY_RELINK:
+            LOG("[sumi] host %d asks for a relink\n", host + 1);
+            if (matrix_relink()) reply_ok(host, feat, cmd, seq);
+            else reply_err(host, feat, cmd, seq, DP_E_BUSY);
+            return;
+        }
+        break;
+    case DP_FEAT_AWAKE:
+        switch (cmd) {
+        case DP_AWAKE_GET:
+            send_hosts((uint8_t)host, seq, now);
+            return;
+        case DP_AWAKE_SET: {
+            ARGS(2);
+            if (p[0] >= N_HOSTS) { reply_err(host, feat, cmd, seq, DP_E_BAD_ARGS); return; }
+            uint8_t on = p[1] != 0;
+            LOG("[sumi] host %d asks: keep host %d awake %s\n", host + 1, p[0] + 1, on ? "on" : "off");
+            bus_send(p[0], TAKO_MSG_WAKE, &on, 1);
+            reply_ok(host, feat, cmd, seq);
+            return;
+        }
+        case DP_AWAKE_LOCK_TIME:                // for the sender's own emulator
+            ARGS(2);
+            bus_send((uint8_t)host, TAKO_MSG_LOCK_TIME, p, 2);
+            reply_ok(host, feat, cmd, seq);
+            return;
+        }
+        break;
+    case DP_FEAT_SOUND:
+        if (cmd == DP_SOUND_SET) {
+            ARGS(1);
+            sound_set(p[0] != 0);
+            reply_ok(host, feat, cmd, seq);
+            return;
+        }
+        break;
+    default:
+        reply_err(host, feat, cmd, seq, DP_E_UNKNOWN_FEATURE);
+        return;
+    }
+#undef ARGS
+    reply_err(host, feat, cmd, seq, DP_E_UNKNOWN_COMMAND);   // fell out: no such command
+}
+
+// ---- keep-awake status from the emulators (TAKO_MSG_STATUS) -> awake GET ----
 #define STATUS_STALE_MS (3 * TAKO_STATUS_PERIOD_MS)   // silent this long: not reporting
 static tako_status_t host_status[N_HOSTS];
 static uint32_t      host_status_ms[N_HOSTS];
 static bool          host_status_seen[N_HOSTS];
+static uint32_t      ret_bad[N_HOSTS];          // bad frames per return line (DIAG_RET_BAD)
 
 static void note_status(int host, const uint8_t *p, uint8_t n, uint32_t now) {
-    if (n < sizeof(tako_status_t)) return;
-    memcpy(&host_status[host], p, sizeof(tako_status_t));
+    if (n < TAKO_STATUS_V1_LEN) return;        // older emulators send only the start
+    memset(&host_status[host], 0, sizeof(tako_status_t));
+    memcpy(&host_status[host], p, n < sizeof(tako_status_t) ? n : sizeof(tako_status_t));
     host_status_ms[host] = now;
     host_status_seen[host] = true;
 }
 
-// Builds HM_HOSTS. With ages = false the time-varying fields are zeroed: that
+static bool status_fresh(int i, uint32_t now) {
+    return host_status_seen[i] && (uint32_t)(now - host_status_ms[i]) < STATUS_STALE_MS;
+}
+
+// Builds the keep-awake GET payload. With ages = false the time-varying fields are zeroed: that
 // form is compared to decide whether anything changed.
 static uint8_t hosts_payload(uint8_t *p, bool ages, uint32_t now) {
     p[0] = live_now;
@@ -735,7 +871,7 @@ static uint8_t hosts_payload(uint8_t *p, bool ages, uint32_t now) {
     for (int i = 0; i < N_HOSTS; i++) {
         uint8_t *e = &p[2 + i * HM_HOST_ENTRY];
         memset(e, 0, HM_HOST_ENTRY);
-        bool fresh = host_status_seen[i] && (uint32_t)(now - host_status_ms[i]) < STATUS_STALE_MS;
+        bool fresh = status_fresh(i, now);
         const tako_status_t *s = &host_status[i];
         e[0] = (fresh ? (s->flags | HS_REPORTING) : 0) | (app_present(i, now) ? HS_SUMI : 0);
         if (!fresh) continue;
@@ -750,7 +886,7 @@ static uint8_t hosts_payload(uint8_t *p, bool ages, uint32_t now) {
         e[6] = (uint8_t)leave; e[7] = (uint8_t)(leave >> 8);
     }
     for (int i = 0; i < N_HOSTS; i++) {        // lock time: not an age, always included
-        bool fresh = host_status_seen[i] && (uint32_t)(now - host_status_ms[i]) < STATUS_STALE_MS;
+        bool fresh = status_fresh(i, now);
         uint8_t *e = &p[2 + i * HM_HOST_ENTRY];
         e[8] = fresh ? (uint8_t)host_status[i].lock_s : 0;
         e[9] = fresh ? (uint8_t)(host_status[i].lock_s >> 8) : 0;
@@ -759,12 +895,13 @@ static uint8_t hosts_payload(uint8_t *p, bool ages, uint32_t now) {
     return (uint8_t)(3 + N_HOSTS * HM_HOST_ENTRY);
 }
 
-static void send_hosts(uint8_t addr, uint32_t now) {
+static void send_hosts(uint8_t addr, uint8_t seq, uint32_t now) {
     uint8_t p[3 + N_HOSTS * HM_HOST_ENTRY];
-    host_send(addr, HM_HOSTS, 0, p, hosts_payload(p, true, now));
+    answer(addr, DP_FEAT_AWAKE, DP_AWAKE_GET, seq, false, p, hosts_payload(p, true, now));
 }
 
-// Every 500 ms: broadcast HM_HOSTS if anything but the ages changed. That
+
+// Every 500 ms: broadcast keep-awake GET if anything but the ages changed. That
 // covers emulator status, a host going silent, Sumi starting or stopping on a
 // computer, and live/idle.
 static void hosts_task(uint32_t now) {
@@ -776,7 +913,83 @@ static void hosts_task(uint32_t now) {
     hosts_payload(cur, false, now);
     if (memcmp(cur, last, sizeof cur) == 0) return;
     memcpy(last, cur, sizeof cur);
-    send_hosts(TAKO_ADDR_BROADCAST, now);
+    send_hosts(TAKO_ADDR_BROADCAST, 0, now);
+}
+
+// ---- DP diagnostics, HID list, emulators -------------------------------------
+static void send_diag(uint8_t host, uint8_t seq, uint32_t now) {
+    uint8_t ids[24], src[24];
+    uint32_t val[24];
+    int k = 0;
+#define C(s_, id_, v_) do { src[k] = (s_); ids[k] = (id_); val[k] = (v_); k++; } while (0)
+    C(DIAG_SRC_READER, DIAG_UPTIME_S, now / 1000u);
+    C(DIAG_SRC_READER, DIAG_EVT_DROPS, diag_evt_drops);
+    C(DIAG_SRC_READER, DIAG_FAILED_POLLS, diag_failed_polls);
+    C(DIAG_SRC_READER, DIAG_KBD_REPORTS, diag_kbd_reports);
+    C(DIAG_SRC_READER, DIAG_MOUSE_REPORTS, diag_mouse_reports);
+    for (int i = 0; i < N_HOSTS; i++) {
+        C((uint8_t)i, DIAG_RET_BAD, ret_bad[i]);
+        const tako_status_t *t = &host_status[i];
+        if (!status_fresh(i, now) || (!t->fw_major && !t->fw_minor && !t->fw_patch)) continue;   // pre-0.8.0: no counters
+        C((uint8_t)i, DIAG_BUS_CRC_ERR, t->bus_crc_err);
+        C((uint8_t)i, DIAG_BUS_FRAMES, t->bus_frames);
+        C((uint8_t)i, DIAG_INPUT_GAPS, t->input_gaps);
+        C((uint8_t)i, DIAG_HID_DROPS, t->hid_drops);
+    }
+#undef C
+    for (int first = 0; first < k || first == 0; first += DIAG_PER_MSG) {
+        uint8_t p[DIAG_PER_MSG * DIAG_ENTRY];
+        int m = 0;
+        for (; m < DIAG_PER_MSG && first + m < k; m++) {
+            uint8_t *e = &p[m * DIAG_ENTRY];
+            e[0] = src[first + m];
+            e[1] = ids[first + m];
+            dp_put32(&e[2], val[first + m]);
+        }
+        answer(host, DP_FEAT_DIAG, DP_DIAG_COUNTERS, seq, first + DIAG_PER_MSG < k,
+               p, (uint8_t)(m * DIAG_ENTRY));
+    }
+}
+
+static void send_hid_list(uint8_t host, uint8_t seq) {
+    uint8_t p[HID_PER_MSG * HID_ENTRY];
+    int m = 0;
+    bool sent = false;
+    for (uint8_t d = 0; d <= CFG_TUH_DEVICE_MAX; d++) for (uint8_t i = 0; i < CFG_TUH_HID; i++) {
+        const hid_itf_t *t = &hid_itf[d][i];
+        if (!t->mounted) continue;
+        if (m == HID_PER_MSG) {                // full: send it, more to come
+            answer(host, DP_FEAT_HID, DP_HID_LIST, seq, true, p, (uint8_t)(m * HID_ENTRY));
+            m = 0;
+            sent = true;
+        }
+        uint8_t *e = &p[m++ * HID_ENTRY];
+        e[0] = d; e[1] = i;
+        dp_put16(&e[2], t->vid); dp_put16(&e[4], t->pid);
+        e[6] = t->src; e[7] = t->itf_proto; e[8] = t->has_report_id;
+        dp_put32(&e[9], t->reports);
+        dp_put32(&e[13], t->empty);
+    }
+    if (m || !sent) answer(host, DP_FEAT_HID, DP_HID_LIST, seq, false, p, (uint8_t)(m * HID_ENTRY));
+}
+
+static void send_emulators(uint8_t host, uint8_t seq, uint32_t now) {
+    uint8_t p[1 + N_HOSTS * EMU_ENTRY] = { N_HOSTS };
+    for (int i = 0; i < N_HOSTS; i++) {
+        uint8_t *e = &p[1 + i * EMU_ENTRY];
+        const tako_status_t *t = &host_status[i];
+        bool fresh = status_fresh(i, now);
+        e[0] = fresh;
+        if (fresh) {
+            e[1] = t->fw_major; e[2] = t->fw_minor; e[3] = t->fw_patch;
+            dp_put32(&e[4], t->fw_build);
+        }
+        bool sumi = app_present(i, now);
+        e[8] = sumi ? app_os[i] : 0;
+        e[9] = (fresh && (t->flags & TAKO_ST_MOUNTED) && !(t->flags & TAKO_ST_SUSPENDED) ? EMU_ACTIVE : 0) |
+               (sumi ? EMU_SUMI : 0);
+    }
+    answer(host, DP_FEAT_TAKO, DP_TAKO_EMULATORS, seq, false, p, sizeof p);
 }
 
 // Frame parser per return line: START addr type len payload[len] crc8.
@@ -796,7 +1009,7 @@ static void ret_feed(int line, uint8_t b, uint32_t now) {
         uint8_t buf[3 + TAKO_MAX_PAYLOAD] = { q->addr, q->type, q->len };
         memcpy(&buf[3], q->pl, q->len);
         q->st = 0;
-        if (tako_crc8(buf, 3u + q->len) != b) break;
+        if (tako_crc8(buf, 3u + q->len) != b) { ret_bad[line]++; break; }
         // The line, not the addr byte, says who sent it: straps can be wrong.
         if (q->type == TAKO_MSG_HOST) host_msg(line, q->pl, q->len, now);
         else if (q->type == TAKO_MSG_STATUS) note_status(line, q->pl, q->len, now);
@@ -817,14 +1030,14 @@ static void return_lines_task(uint32_t now) {
 // ------------------------------------------------------ desk-mode callbacks --
 void tako_mode_switch_host(int host) { switch_to_host(host); }
 
-// Desk state for the apps (HM_DESK). Sent to every app when it changes, and
+// Desk state for the apps (display GET). Sent to every app when it changes, and
 // to one app when it says HELLO or asks.
-static void send_desk(uint8_t addr) {
+static void send_desk(uint8_t addr, uint8_t seq) {
     matrix_status_t st;
     matrix_status(&st);
     uint8_t p[8] = { (uint8_t)st.mode, (uint8_t)st.out_in[0], (uint8_t)st.out_in[1], st.job,
                      (uint8_t)st.job_mode, st.last_result, st.answering, (uint8_t)active_host };
-    host_send(addr, HM_DESK, 0, p, sizeof p);
+    answer(addr, DP_FEAT_DISPLAY, DP_DISPLAY_GET, seq, false, p, sizeof p);
 }
 
 void tako_desk_changed(void) {
@@ -833,7 +1046,7 @@ void tako_desk_changed(void) {
     matrix_status(&st);
     if (prev_job && !st.job) sound_play(st.last_result == 1 ? SND_MODE_OK : SND_MODE_FAIL, 0);
     prev_job = st.job;
-    send_desk(TAKO_ADDR_BROADCAST);
+    send_desk(TAKO_ADDR_BROADCAST, 0);
 }
 
 void tako_mode_leave(int host) {
@@ -963,13 +1176,13 @@ static void clip_chord(bool copy, uint32_t now) {
     }
     if (copy) {
         LOG("[clip] Hyper+C on host %d\n", active_host + 1);
-        host_send((uint8_t)active_host, HM_CLIP_REQUEST, 0, NULL, 0);
+        dp_send((uint8_t)active_host, DP_FEAT_CLIP, DP_CLIP_COPY, 0, DP_F_EVENT, NULL, 0);
         return;
     }
     LOG("[clip] Hyper+V on host %d\n", active_host + 1);
     uint8_t p[4];
-    hm_put32(p, slot_valid ? slot_id : 0);
-    host_send((uint8_t)active_host, HM_PASTE_REQUEST, 0, p, 4);
+    dp_put32(p, slot_valid ? slot_id : 0);
+    dp_send((uint8_t)active_host, DP_FEAT_CLIP, DP_CLIP_PASTE, 0, DP_F_EVENT, p, 4);
     bool fresh = paste_host != active_host || (int32_t)(now - paste_deadline) >= 0;
     if (fresh) paste_credits = 0;
     if (paste_credits < PASTE_MAX_QUEUED) paste_credits++;
@@ -1461,6 +1674,7 @@ void tuh_hid_mount_cb(uint8_t dev, uint8_t inst,
     hid_itf_t *slot = itf_slot(dev, inst);
     if (slot) {
         slot->src = src; slot->has_report_id = rid;
+        slot->mounted = true; slot->itf_proto = itf_proto;
         slot->vid = vid; slot->pid = pid;
         slot->empty = 0; slot->reports = 0;
     }
@@ -1502,7 +1716,7 @@ void tuh_umount_cb(uint8_t dev) {
 void tuh_hid_umount_cb(uint8_t dev, uint8_t inst) {
     hid_itf_t *slot = itf_slot(dev, inst);
     if (slot && slot->src != SRC_IGNORE && mounted_count > 0) mounted_count--;
-    if (slot) { slot->src = SRC_IGNORE; slot->has_report_id = false; }
+    if (slot) { slot->src = SRC_IGNORE; slot->has_report_id = false; slot->mounted = false; }
 
     evt_t ev = { .ev = EV_UMOUNT, .dev = dev, .inst = inst };
     queue_try_add(&evt_q, &ev);
@@ -1517,16 +1731,18 @@ void tuh_hid_report_received_cb(uint8_t dev, uint8_t inst,
     // hosts awake. Count them for the log (empty_task), and drop them.
     if (slot && slot->src != SRC_IGNORE && len <= (slot->has_report_id ? 1u : 0u)) {
         slot->empty++;
+        diag_failed_polls++;
         tuh_hid_receive_report(dev, inst);
         return;
     }
     if (slot && slot->src != SRC_IGNORE) {
         slot->reports++;
+        if (slot->src == SRC_KBD) diag_kbd_reports++; else diag_mouse_reports++;
         evt_t ev = { .ev = EV_REPORT, .src = slot->src, .dev = dev, .inst = inst,
                      .has_report_id = slot->has_report_id };
         ev.len = (len > sizeof ev.data) ? (uint8_t)sizeof ev.data : (uint8_t)len;
         memcpy(ev.data, report, ev.len);
-        queue_try_add(&evt_q, &ev);     // drop if full (never should be)
+        if (!queue_try_add(&evt_q, &ev)) diag_evt_drops++;   // never should be
     }
     tuh_hid_receive_report(dev, inst);  // MUST re-arm or reports stop
 }

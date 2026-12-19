@@ -5,7 +5,9 @@
     sumi stats [day|week|month|year]   the pedometer report
     sumi tui [view]                    browse the pedometer
     sumi daemon                        the link to Tako (run it as a service)
-    sumi emulators                     each computer on Tako: present, active, keep-awake
+    sumi emulators                     each computer on Tako: present, active, firmware
+    sumi hid                           the keyboards and mice on the reader
+    sumi diag                          the reader's and emulators' error counters
     sumi hdmi                          the HDMI matrix: mode, screens
     sumi mode [work|thinkpad|...]      show or change the desk mode
     sumi pbcopy / pbpaste              Tako's clipboard, from a shell
@@ -52,8 +54,10 @@ def cmd_emulators(args, client) -> int:
     _need_connected(st)
     names = st["names"]
     live, hosts, _ = _hosts(st)
+    emus = client.call("emulators")["result"]
     rows, data = [], []
     for i, h in enumerate(hosts):
+        fw = emus[i]["version"] if i < len(emus) else ""
         present = h.reporting
         active = present and h.mounted and not h.asleep
         if not present:
@@ -69,7 +73,8 @@ def cmd_emulators(args, client) -> int:
                  "this": i == st["host"],
                  "present": present, "active": active, "selected": h.selected,
                  "sumi_running": h.sumi, "kept_awake": awake,
-                 "lock_s": h.lock_s if present else None}
+                 "lock_s": h.lock_s if present else None, "firmware": fw or None,
+                 "sumi_os": (emus[i]["os"] or None) if i < len(emus) else None}
         data.append(entry)
         extra = []
         if awake:
@@ -79,11 +84,47 @@ def cmd_emulators(args, client) -> int:
                          else f"locks after {h.lock_s} s")
         if present and h.sumi:
             extra.append("Sumi running")
+        if fw:
+            extra.append(f"firmware {fw}")
+        elif present:
+            extra.append("firmware older than 0.8.0")
         name = entry["name"] + ("  (this one)" if entry["this"] else "")
         rows.append(f"{i + 1}  {name:<24} {state}" + (" · " + " · ".join(extra) if extra else ""))
-    head = f"Tako {'active' if live else 'idle'}; reader protocol {st['tako_version']}"
-    _out(args, {"tako_live": live, "reader_protocol": st["tako_version"], "emulators": data},
+    head = f"Tako {'active' if live else 'idle'}; reader firmware {st['tako_fw']}"
+    _out(args, {"tako_live": live, "reader_protocol": st["tako_version"],
+                "reader_firmware": st["tako_fw"], "emulators": data},
          [head, ""] + rows)
+    return 0
+
+
+def cmd_hid(args, client) -> int:
+    _need_connected(_state(client))
+    itfs = client.call("hid")["result"]
+    rows = [f"{'dev':>3} {'itf':>3}  {'VID:PID':<9}  {'kind':<8} {'reports':>9} {'failed':>7}"]
+    for i in itfs:
+        rid = "  (report IDs)" if i["report_id"] else ""
+        rows.append(f"{i['dev']:>3} {i['itf']:>3}  {i['vid']:04x}:{i['pid']:04x}  {i['kind']:<8} "
+                    f"{i['reports']:>9} {i['failed_polls']:>7}{rid}")
+    if not itfs:
+        rows = ["No HID devices on the reader."]
+    else:
+        rows.append("")
+        rows.append("Counts since each interface mounted. Failed = polls that failed "
+                    "(the old empty reports).")
+    _out(args, itfs, rows)
+    return 0
+
+
+def cmd_diag(args, client) -> int:
+    _need_connected(_state(client))
+    counters = client.call("diag")["result"]
+    rows, last = [], None
+    for c in counters:
+        if c["source"] != last:
+            rows.append(("" if last is None else "\n") + c["source"])
+            last = c["source"]
+        rows.append(f"  {c['counter']:<18} {c['value']:>12}")
+    _out(args, counters, rows or ["No counters."])
     return 0
 
 
@@ -162,8 +203,8 @@ def cmd_clear(args, client) -> int:
 def cmd_bootloader(args, client) -> int:
     st = _state(client)
     _need_connected(st)
-    if (st["tako_version"] or 0) < 7:
-        raise ipc.DaemonError("the reader's firmware is too old for this (protocol 7 or later)")
+    if st["tako_version"] != proto.PROTO_VERSION:
+        raise ipc.DaemonError("the reader speaks another protocol: flash it by hand (BOOTSEL)")
     target = proto.BOOT_READER if args.target == "reader" else int(args.target) - 1
     if target != proto.BOOT_READER and not 0 <= target < (st["n_hosts"] or 4):
         raise ipc.DaemonError(f"no emulator {args.target}")
@@ -182,7 +223,7 @@ def cmd_bootloader(args, client) -> int:
 DEVICE_COMMANDS = {
     "emulators": cmd_emulators, "hdmi": cmd_hdmi, "mode": cmd_mode, "pbcopy": cmd_pbcopy,
     "pbpaste": cmd_pbpaste, "awake": cmd_awake, "sound": cmd_sound, "clear": cmd_clear,
-    "bootloader": cmd_bootloader,
+    "bootloader": cmd_bootloader, "hid": cmd_hid, "diag": cmd_diag,
 }
 
 
@@ -206,7 +247,9 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--json", action="store_true", help="machine-readable output")
         return p
 
-    device("emulators", "each computer on Tako: present, active, keep-awake")
+    device("emulators", "each computer on Tako: present, active, firmware")
+    device("hid", "the keyboards and mice on the reader, with failed-poll counts")
+    device("diag", "error counters: reader, bus, emulators")
     device("hdmi", "the HDMI matrix: mode and what each screen shows")
     device("mode", "show or change the desk mode").add_argument("name", nargs="?", choices=proto.MODES)
     p = device("pbcopy", "stdin to Tako's clipboard (this computer must be the active host)")

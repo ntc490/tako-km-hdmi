@@ -6,9 +6,26 @@ cmake_minimum_required(VERSION 3.13)
 # Pulls in the Pico SDK. Expects PICO_SDK_PATH in the environment (or -DPICO_SDK_PATH=...).
 include(pico_sdk_import.cmake)
 
-project(tako C CXX ASM)
+# The firmware version, reported over DP (HELLO, and the emulators' status).
+# Bump it with any change worth telling apart; both images share it.
+project(tako VERSION 0.8.0 LANGUAGES C CXX ASM)
 set(CMAKE_C_STANDARD   11)
 set(CMAKE_CXX_STANDARD 17)
+
+# The git commit, as the build number (low 32 bits of the hash; 0 outside git).
+# Read at configure time: re-run cmake (or `make rebuild_cache`) after a commit.
+execute_process(COMMAND git rev-parse --short=8 HEAD
+                WORKING_DIRECTORY ${CMAKE_CURRENT_LIST_DIR}
+                OUTPUT_VARIABLE TAKO_GIT_HASH OUTPUT_STRIP_TRAILING_WHITESPACE
+                ERROR_QUIET RESULT_VARIABLE TAKO_GIT_RC)
+if(NOT TAKO_GIT_RC EQUAL 0 OR TAKO_GIT_HASH STREQUAL "")
+    set(TAKO_GIT_HASH "0")
+endif()
+set(TAKO_VERSION_DEFS
+    TAKO_FW_MAJOR=${PROJECT_VERSION_MAJOR}
+    TAKO_FW_MINOR=${PROJECT_VERSION_MINOR}
+    TAKO_FW_PATCH=${PROJECT_VERSION_PATCH}
+    TAKO_FW_BUILD=0x${TAKO_GIT_HASH}u)
 
 pico_sdk_init()
 
@@ -64,7 +81,9 @@ target_sources(reader PRIVATE
 target_include_directories(reader PRIVATE
     ${CMAKE_CURRENT_LIST_DIR}/reader     # tusb_config.h lives here
     ${CMAKE_CURRENT_LIST_DIR}/common     # tako_proto.h
+    ${CMAKE_CURRENT_LIST_DIR}/../protocol  # dp.h
 )
+target_compile_definitions(reader PRIVATE ${TAKO_VERSION_DEFS})
 
 target_link_libraries(reader PRIVATE
     pico_stdlib
@@ -117,7 +136,9 @@ add_executable(emulator
 target_include_directories(emulator PRIVATE
     ${CMAKE_CURRENT_LIST_DIR}/emulator   # tusb_config.h
     ${CMAKE_CURRENT_LIST_DIR}/common     # tako_proto.h
+    ${CMAKE_CURRENT_LIST_DIR}/../protocol  # dp.h
 )
+target_compile_definitions(emulator PRIVATE ${TAKO_VERSION_DEFS})
 
 target_link_libraries(emulator PRIVATE
     pico_stdlib

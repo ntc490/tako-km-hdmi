@@ -4,9 +4,9 @@
 
 """Test the Tako emulator's vendor HID loopback (Sumi link, stage 1).
 
-The emulator echoes 64-byte OUT reports whose first byte is 0x7F (HM_ECHO in
-firmware/common/tako_host_proto.h) back as IN reports; anything else goes on to
-the reader. This script
+The emulator answers DP core PING requests itself (protocol/spec.md): the
+same report back with the REPLY flag set. Anything else goes on to the reader.
+This script
 finds the vendor interface, then checks:
   1. round trips: one report at a time, verify the echo, measure latency;
   2. throughput: keep a few reports in flight, measure KB/s each way.
@@ -64,13 +64,18 @@ def open_dev(path):
     return d
 
 
-ECHO = 0x7F
+PING = (0x00, 0x02)                # DP core PING
+HDR, F_REPLY = 5, 0x01
 
 
 def payload(n):
-    """64 bytes that differ per report: the echo type, a counter, then a pattern."""
-    head = bytes([ECHO]) + n.to_bytes(4, "little")
-    return head + bytes((n * 7 + i) & 0xFF for i in range(REPORT - 5))
+    """A PING that differs per report: a counter, then a pattern, 59 bytes."""
+    body = n.to_bytes(4, "little") + bytes((n * 7 + i) & 0xFF for i in range(REPORT - HDR - 4))
+    return bytes([*PING, (n % 255) + 1, 0, len(body)]) + body
+
+
+def reply_to(p):
+    return p[:3] + bytes([F_REPLY]) + p[4:]
 
 
 def send(d, data):
@@ -92,7 +97,7 @@ def round_trips(d, count):
         send(d, p)
         r = recv(d)
         lat.append((time.perf_counter() - t) * 1000)
-        if r != p:
+        if r != reply_to(p):
             bad += 1
             if bad <= 3:
                 print(f"  mismatch on #{n}: sent {p[:8].hex()}…, got {r[:8].hex() or 'nothing'}…")
@@ -114,7 +119,7 @@ def throughput(d, count, window):
         if not r:
             print(f"  timeout: {got}/{count} echoed, {sent - got} in flight")
             break
-        if r != payload(got):
+        if r != reply_to(payload(got)):
             bad += 1
         got += 1
     dt = time.perf_counter() - t

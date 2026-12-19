@@ -107,7 +107,9 @@ Three pieces:
   history directly and need nothing running):
 
   ```sh
-  sumi emulators          # each computer on Tako: present, active, kept awake
+  sumi emulators          # each computer on Tako: present, active, firmware, kept awake
+  sumi hid                # the keyboards and mice on the reader, failed polls
+  sumi diag               # error counters: reader, bus, emulators
   sumi hdmi               # the matrix: mode, what each screen shows
   sumi mode thinkpad      # change the desk mode (no name: show it)
   echo hi | sumi pbcopy   # into Tako's clipboard (this computer must have the keyboard)
@@ -188,7 +190,9 @@ sumi`), on any platform. Run `.venv/bin/pip install -e '.[ui]'`
 again only when `pyproject.toml` gains a dependency or a command; rebuild the
 venv if Python itself is upgraded under it. On Linux, copy the udev rule again
 if `platform/70-tako-sumi.rules` changes. Firmware is separate: Sumi warns once
-per connection when its protocol doesn't match the reader's. To flash a Pico, **Firmware ▾**
+per connection when its protocol doesn't match the reader's (Sumi and firmware
+0.8.0 speak DP, [protocol/spec.md](../protocol/spec.md); older firmware spoke
+Tako's own protocol 7, and the two don't mix). To flash a Pico, **Firmware ▾**
 in the Sumi window reboots it into its bootloader (see
 [firmware/README.md](../firmware/README.md)).
 

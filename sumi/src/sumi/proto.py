@@ -1,44 +1,68 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (c) 2026 Nathan Crapo
-"""Messages between Sumi and the Tako reader.
+"""DP messages between Sumi and the Tako reader.
 
-Mirrors firmware/common/tako_host_proto.h: change both together. Each message
-is one 64-byte HID report: [type][seq][flags][len][payload <= 60], little-endian.
+The framing is protocol/spec.md (DP); Tako's features and payloads mirror
+firmware/common/tako_host_proto.h: change both together. Each message is one
+64-byte HID report: [feature][command][seq][flags][len][payload <= 59].
+
+A message is named by its (feature, command) pair: proto.DESK is the display
+feature's GET, which the reader also sends as an event when the desk changes.
 """
 
+import itertools
 import struct
 import zlib
 from dataclasses import dataclass
 
-PROTO_VERSION = 7                           # 3: desk modes, 4: keep-awake status,
-                                            # 5: lock time, sound, 6: pedometer,
-                                            # 7: bootloader
+PROTO_VERSION = 1                           # DP; Tako's own v1-7 went before it
 REPORT_LEN = 64
-HDR_LEN = 4
-MAX_PAYLOAD = REPORT_LEN - HDR_LEN          # 60
-CHUNK = MAX_PAYLOAD - 4                     # data bytes per CLIP_DATA / SLOT_DATA
+HDR_LEN = 5
+MAX_PAYLOAD = REPORT_LEN - HDR_LEN          # 59
+CHUNK = MAX_PAYLOAD - 4                     # data bytes per CLIP_DATA / FETCH reply
 SLOT_MAX = 64 * 1024                        # compressed bytes the reader holds
 
-# app -> reader
-HELLO, CLIP_BEGIN, CLIP_DATA, CLIP_FETCH, CLIP_CLEAR, INJECT, ECHO = (
-    0x01, 0x10, 0x11, 0x12, 0x13, 0x14, 0x7F)
-GET_DESK, APPLY_MODE, RELINK, GET_HOSTS, SET_AWAKE, SET_LOCK_TIME, SET_SOUND = (
-    0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26)
-GET_STATS, GET_HISTORY, BOOTLOADER = 0x27, 0x28, 0x29
+# Flags
+F_REPLY, F_ERROR, F_MORE, F_EVENT = 0x01, 0x02, 0x04, 0x08
+
+# Features (the registry in spec.md)
+FEAT_CORE, FEAT_DIAG, FEAT_PEDOMETER, FEAT_HID, FEAT_DISPLAY, FEAT_AWAKE, FEAT_CLIP, \
+    FEAT_SOUND, FEAT_TAKO = range(9)
+FEATURE_NAMES = {FEAT_CORE: "core", FEAT_DIAG: "diagnostics", FEAT_PEDOMETER: "pedometer",
+                 FEAT_HID: "HID devices", FEAT_DISPLAY: "display switch",
+                 FEAT_AWAKE: "keep-awake", FEAT_CLIP: "clipboard slot", FEAT_SOUND: "sound",
+                 FEAT_TAKO: "Tako hosts", 0x09: "firmware update", 0x0A: "presence"}
+
+# Messages: (feature, command)
+HELLO, PING, BOOTLOADER, INFO = (FEAT_CORE, 1), (FEAT_CORE, 2), (FEAT_CORE, 3), (FEAT_CORE, 4)
+DIAG_COUNTERS = (FEAT_DIAG, 1)
+STATS, HISTORY = (FEAT_PEDOMETER, 1), (FEAT_PEDOMETER, 2)
+HID_LIST = (FEAT_HID, 1)
+DESK, APPLY_MODE, RELINK = (FEAT_DISPLAY, 1), (FEAT_DISPLAY, 2), (FEAT_DISPLAY, 3)
+HOSTS, SET_AWAKE, SET_LOCK_TIME = (FEAT_AWAKE, 1), (FEAT_AWAKE, 2), (FEAT_AWAKE, 3)
+SLOT, CLIP_BEGIN, CLIP_DATA, CLIP_FETCH, CLIP_CLEAR, INJECT = (
+    (FEAT_CLIP, 1), (FEAT_CLIP, 2), (FEAT_CLIP, 3), (FEAT_CLIP, 4), (FEAT_CLIP, 5), (FEAT_CLIP, 6))
+CLIP_REQUEST, PASTE_REQUEST = (FEAT_CLIP, 0x10), (FEAT_CLIP, 0x11)   # events: Hyper+C, Hyper+V
+SET_SOUND = (FEAT_SOUND, 1)
+WHOAMI, EMULATORS = (FEAT_TAKO, 1), (FEAT_TAKO, 2)
+# Requests and the replies that answer them share a name; these read better.
+GET_STATS, GET_HISTORY, GET_DESK, GET_HOSTS, GET_SLOT = STATS, HISTORY, DESK, HOSTS, SLOT
+SLOT_DATA = CLIP_FETCH                      # FETCH's replies carry the data
+
 BOOT_READER = 0xFF                          # BOOTLOADER target: the reader itself
 BOOT_MAGIC = b"BOOT"
-# reader -> app
-HELLO_ACK, CLIP_REQUEST, PASTE_REQUEST, SLOT, SLOT_DATA, RESULT, DESK, HOSTS = (
-    0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88)
-STATS, HISTORY = 0x89, 0x8A
 HIST_ENTRY = 9                              # [minute u32][host][keys u16][clicks u16]
 HIST_DONE = 0x01
 
-# RESULT codes
-OK, TOO_BIG, BAD_DATA, NO_SLOT, REFUSED, BUSY = range(6)
-RESULT_TEXT = {OK: "ok", TOO_BIG: "too big", BAD_DATA: "transfer failed",
-               NO_SLOT: "slot empty or replaced", REFUSED: "refused",
-               BUSY: "the matrix is busy with another change"}
+# Reply codes: OK is a reply without ERROR; the rest are DP error codes.
+OK = 0
+UNKNOWN_FEATURE, UNKNOWN_COMMAND, BAD_ARGS, BUSY, REFUSED, TOO_BIG, BAD_DATA, NOT_FOUND = range(1, 9)
+NO_SLOT = NOT_FOUND
+RESULT_TEXT = {OK: "ok", UNKNOWN_FEATURE: "Tako doesn't have that feature",
+               UNKNOWN_COMMAND: "Tako doesn't know that command", BAD_ARGS: "bad arguments",
+               BUSY: "the matrix is busy with another change", REFUSED: "refused",
+               TOO_BIG: "too big", BAD_DATA: "transfer failed",
+               NOT_FOUND: "slot empty or replaced"}
 
 # Desk modes (firmware/reader/matrix.c). Host N is on matrix input N; in4 is the spare.
 MODES = ["work", "thinkpad", "mac-mini"]
@@ -80,24 +104,155 @@ KEY_V, KEY_Y, KEY_INSERT = 0x19, 0x1C, 0x49
 
 @dataclass
 class Message:
-    type: int
+    feature: int
+    command: int
     seq: int
+    flags: int
     payload: bytes
 
+    @property
+    def key(self) -> tuple[int, int]:
+        return (self.feature, self.command)
 
-def encode(type_: int, payload: bytes = b"", seq: int = 0) -> bytes:
+    type = key                                  # what a message is, for dispatch
+
+    reply = property(lambda s: bool(s.flags & F_REPLY))
+    error = property(lambda s: bool(s.flags & F_ERROR))
+    more = property(lambda s: bool(s.flags & F_MORE))
+    event = property(lambda s: bool(s.flags & F_EVENT))
+
+    @property
+    def code(self) -> int:
+        """OK, or the error code of an ERROR reply."""
+        return (self.payload[0] if self.payload else BAD_DATA) if self.error else OK
+
+
+_seq = itertools.cycle(range(1, 256))
+
+
+def next_seq() -> int:
+    return next(_seq)
+
+
+def encode(key: tuple[int, int], payload: bytes = b"", seq: int | None = None,
+           flags: int = 0) -> bytes:
+    """One report. A request (no flags) gets the next seq unless one is given:
+    the reader answers only requests with a nonzero seq."""
     if len(payload) > MAX_PAYLOAD:
         raise ValueError(f"payload {len(payload)} > {MAX_PAYLOAD}")
-    return (bytes([type_, seq & 0xFF, 0, len(payload)]) + payload).ljust(REPORT_LEN, b"\0")
+    if seq is None:
+        seq = 0 if flags else next_seq()
+    hdr = bytes([key[0], key[1], seq & 0xFF, flags, len(payload)])
+    return (hdr + payload).ljust(REPORT_LEN, b"\0")
 
 
 def decode(report: bytes) -> Message | None:
-    if len(report) < HDR_LEN or report[0] == 0:
+    if len(report) < HDR_LEN:
         return None
-    n = report[3]
+    n = report[4]
     if n > MAX_PAYLOAD or HDR_LEN + n > len(report):
         return None
-    return Message(report[0], report[1], bytes(report[HDR_LEN:HDR_LEN + n]))
+    if not report[3] and not report[2]:     # no flags, no seq: padding or garbage
+        return None
+    return Message(report[0], report[1], report[2], report[3], bytes(report[HDR_LEN:HDR_LEN + n]))
+
+
+@dataclass
+class Hello:
+    """The reader's reply to HELLO."""
+    proto: int
+    report_len: int
+    fw: tuple[int, int, int]
+    build: int
+    features: dict              # feature id -> version
+
+    @classmethod
+    def parse(cls, p: bytes) -> "Hello | None":
+        if len(p) < 10:
+            return None
+        n = p[9]
+        feats = {p[10 + 2 * i]: p[11 + 2 * i] for i in range(n) if 11 + 2 * i < len(p)}
+        return cls(p[0], p[1], (p[2], p[3], p[4]), struct.unpack_from("<I", p, 5)[0], feats)
+
+    @property
+    def version(self) -> str:
+        return fw_string(self.fw, self.build)
+
+
+def fw_string(fw: tuple, build: int) -> str:
+    v = ".".join(map(str, fw))
+    return f"{v}+{build:08x}" if build else v
+
+
+# Diagnostics counters (DIAG_* in tako_host_proto.h)
+DIAG_SRC_READER = 0xFF
+DIAG_NAMES = {1: "uptime_s", 2: "event_drops", 3: "failed_polls", 4: "kbd_reports",
+              5: "mouse_reports", 6: "return_line_bad", 16: "bus_crc_errors",
+              17: "bus_frames", 18: "input_gaps", 19: "hid_drops"}
+
+
+def parse_diag(p: bytes) -> list[tuple[int, str, int]]:
+    """[(source, counter name, value)] from one COUNTERS reply."""
+    out = []
+    for off in range(0, len(p) - 5, 6):
+        src, cid, val = struct.unpack_from("<BBI", p, off)
+        out.append((src, DIAG_NAMES.get(cid, f"counter_{cid}"), val))
+    return out
+
+
+HID_KINDS = {0: "ignored", 1: "keyboard", 2: "mouse"}
+
+
+@dataclass
+class HidInterface:
+    dev: int
+    itf: int
+    vid: int
+    pid: int
+    kind: str
+    itf_protocol: int
+    report_id: bool
+    reports: int
+    failed_polls: int
+
+
+def parse_hid_list(p: bytes) -> list[HidInterface]:
+    out = []
+    for off in range(0, len(p) - 16, 17):
+        dev, itf, vid, pid, kind, ip, rid, rep, fail = struct.unpack_from("<BBHHBBBII", p, off)
+        out.append(HidInterface(dev, itf, vid, pid, HID_KINDS.get(kind, str(kind)), ip,
+                                bool(rid), rep, fail))
+    return out
+
+
+EMU_ACTIVE, EMU_SUMI = 0x01, 0x02
+EMU_ENTRY = 10
+
+
+@dataclass
+class Emulator:
+    present: bool
+    fw: tuple[int, int, int]
+    build: int
+    os: str             # Sumi's OS letter there, "" if no Sumi
+    active: bool        # its computer is on, awake, and has it enumerated
+    sumi: bool
+
+    @property
+    def version(self) -> str:
+        return fw_string(self.fw, self.build) if self.present and any(self.fw) else ""
+
+
+def parse_emulators(p: bytes) -> list[Emulator]:
+    if not p:
+        return []
+    out = []
+    for i in range(p[0]):
+        e = p[1 + i * EMU_ENTRY: 1 + (i + 1) * EMU_ENTRY].ljust(EMU_ENTRY, b"\0")
+        present, ma, mi, pa, build, os_, flags = struct.unpack("<BBBBIBB", e)
+        out.append(Emulator(bool(present), (ma, mi, pa), build, chr(os_) if os_ else "",
+                            bool(flags & EMU_ACTIVE), bool(flags & EMU_SUMI)))
+    return out
 
 
 @dataclass
@@ -147,7 +302,7 @@ class Desk:
         return "custom" if self.mode == MODE_CUSTOM else "unknown"
 
 
-# Keep-awake status (HOSTS): flags from the emulator (firmware/common/tako_proto.h
+# Keep-awake status (HOSTS, the keep-awake GET): flags from the emulator (firmware/common/tako_proto.h
 # TAKO_ST_*) plus two the reader adds.
 ST_IN_SESSION, ST_MOUNTED, ST_SUSPENDED, ST_SELECTED, ST_LIVE, ST_LOCK_SET = (
     0x01, 0x02, 0x04, 0x08, 0x10, 0x20)

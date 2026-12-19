@@ -53,7 +53,7 @@ Output: `build/reader.uf2` and `build/emulator.uf2`.
 **First flash:** hold **BOOTSEL**, plug the Pico into a computer, and copy the
 `.uf2` onto the `RPI-RP2` drive.
 
-**After that, from Sumi** (protocol 7 and later): **Firmware ▾** in the Sumi window
+**After that, from Sumi:** **Firmware ▾** in the Sumi window, or `sumi bootloader`,
 reboots any Pico into its bootloader, no buttons or unplugging needed:
 - **An emulator:** it stays powered from the rail, so its `RPI-RP2` drive appears
   on the computer it's plugged into. Copy `emulator.uf2` onto it there, or plug a
@@ -61,6 +61,22 @@ reboots any Pico into its bootloader, no buttons or unplugging needed:
 - **The reader:** the keyboard and mouse stop everywhere. Unplug the reader's power
   and plug a computer into that port instead (the other computers keep the rail
   up through their emulators). Copy `reader.uf2`, then put the power back.
+
+**Versions.** Both images carry the version in `CMakeLists.txt` (`project(tako
+VERSION ...)`) and the git commit, read when cmake runs: re-run `cmake ..`
+after committing so the build number is right. `sumi emulators` shows them.
+
+**Moving to 0.8.0 (DP).** 0.8.0 changed the Sumi protocol from Tako's own (7)
+to DP. An older emulator can't relay DP, and older Sumi can't speak it, so go
+in this order, with the **old** Sumi still running:
+1. From one computer (A), send every *other* emulator to its bootloader and
+   flash `emulator.uf2` on it.
+2. From A, send the reader to its bootloader and flash `reader.uf2`.
+3. Update Sumi on another computer and restart its daemon. From there,
+   `sumi bootloader 1` (A's emulator number) and flash it on A. Then update
+   Sumi everywhere.
+
+Or flash any of them with BOOTSEL.
 
 The piezo plays three falling notes as the Pico goes. `picotool load -x
 <file>.uf2` works too, without mounting the drive.

@@ -1,8 +1,10 @@
 # Plan: a standalone device protocol (WIP)
 
-> **WIP: not ready to build.** Drafted 2026-12-18 so the direction isn't lost.
-> The name and the header layout are still open; see
-> [Open questions](#open-questions).
+> **Version 1 built 2026-12-18** (not yet on hardware): the wire format is
+> [protocol/spec.md](../protocol/spec.md), with [protocol/dp.h](../protocol/dp.h)
+> for devices. Tako and Sumi speak it. The name is still open ("DP" for now);
+> the separate Python package and CLI aren't built (Sumi has its own
+> `proto.py`). See [Open questions](#open-questions).
 
 ## Why
 
@@ -64,7 +66,7 @@ everyone else.
 Tako's current messages map onto these almost one to one, so the migration is
 mostly renumbering.
 
-### Message format (a starting point)
+### Message format (built: [spec.md](../protocol/spec.md))
 
 Keep today's idea, a short header plus payload in one report, but make it
 size-agnostic and give replies and errors a common form:
@@ -127,7 +129,10 @@ flags: REPLY, ERROR, MORE (another message of this reply follows), EVENT (unsoli
 - **Feature IDs come from a registry in the spec**: one table, one byte each.
 - **HID only.** No serial (CDC) transport.
 - **Tako moves over in one step**: one protocol bump in Sumi and the reader,
-  no gradual conversion. (Only one user so far.)
+  no gradual conversion. (Only one user so far.) **Done 2026-12-18.**
+- **Header: feature + command, 1-byte seq** (wraps at 256; a host has only a
+  few requests outstanding). Every request gets a reply; a reply with no
+  payload is "OK"; errors are a code in an ERROR reply.
 - **QMK / the Kubocho and relaying through Tako are later**, if ever: planned
   for (see [Gotchas](#gotchas)), not built in version 1.
 
@@ -137,9 +142,5 @@ flags: REPLY, ERROR, MORE (another message of this reply follows), EVENT (unsoli
    octopus-and-ink theme: **Inkwell**, **Siphon** (how an octopus talks to the
    water around it), **Sucker** (small, grips anything; maybe not). Or
    something plain: **Desk Gadget Protocol**.
-2. **Header:** one byte feature + one byte command (as above), or a single
-   16-bit message ID? And is a 1-byte `seq` enough? Suggestion: feature +
-   command (they read well in logs and match the registry), and 1-byte `seq`
-   (a host has only a few requests outstanding; it wraps at 256).
-3. **QMK, when it happens:** share the raw HID interface with VIA, or add a
+2. **QMK, when it happens:** share the raw HID interface with VIA, or add a
    second raw interface (needs QMK changes)? Which does the Kubocho use today?

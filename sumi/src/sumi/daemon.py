@@ -22,7 +22,7 @@ import sys
 
 from . import ipc, proto
 from .config import load_config
-from .core import Core
+from .core import Core, Signal
 
 log = logging.getLogger(__name__)
 
@@ -179,12 +179,51 @@ class Daemon:
                 return reply(False, error="nothing to copy")
             return c.upload_text(text, lambda ok, msg: reply(ok, message=msg) if ok
                                  else reply(False, error=msg))
+        elif cmd in QUERIES:                    # one request to the reader, parsed replies
+            key, parse = QUERIES[cmd]
+            def done(parts, err):
+                if err:
+                    return reply(False, error=err)
+                reply(result=parse(b"".join(parts) if cmd != "diag" else parts))
+            return c.request(key, done=done)
         elif cmd == "pbpaste":
             return c.fetch_text(lambda text, err: reply(text=text) if err is None
                                 else reply(False, error=err))
         else:
             return reply(False, error=f"unknown command {cmd!r}")
         reply()
+
+
+def _diag(parts):
+    rows = [r for p in parts for r in proto.parse_diag(p)]
+    return [{"source": "reader" if src == proto.DIAG_SRC_READER else f"emulator {src + 1}",
+             "counter": name, "value": val} for src, name, val in rows]
+
+
+QUERIES = {
+    "diag": (proto.DIAG_COUNTERS, _diag),
+    "hid": (proto.HID_LIST, lambda p: [vars(i) for i in proto.parse_hid_list(p)]),
+    "emulators": (proto.EMULATORS, lambda p: [dict(vars(e), version=e.version)
+                                              for e in proto.parse_emulators(p)]),
+}
+
+
+class LoopLink:
+    """The link as Core sees it: HidLink's signals fire on its reader thread;
+    these fire on the asyncio loop. Core runs only there (its pedometer's SQLite
+    connection, timers and sessions are the loop's)."""
+
+    def __init__(self, link, loop):
+        self._link = link
+        self.message, self.connected = Signal(), Signal()
+        link.message.connect(lambda m: loop.call_soon_threadsafe(self.message.emit, m))
+        link.connected.connect(lambda up: loop.call_soon_threadsafe(self.connected.emit, up))
+
+    def send(self, report: bytes) -> None:
+        self._link.send(report)
+
+    def send_many(self, reports) -> None:
+        self._link.send_many(reports)
 
 
 def main(verbose: bool = False) -> int:
@@ -195,10 +234,7 @@ def main(verbose: bool = False) -> int:
     async def run() -> None:
         loop = asyncio.get_running_loop()
         link = HidLink()
-        core = Core(link, load_config(), loop)
-        # The link's signals fire on its thread: hand them to the loop.
-        link.message.connect(lambda m: loop.call_soon_threadsafe(core.on_message, m))
-        link.connected.connect(lambda up: loop.call_soon_threadsafe(core.on_connected, up))
+        core = Core(LoopLink(link, loop), load_config(), loop)
         daemon = Daemon(core)
         await daemon.start()
         stop = asyncio.Event()

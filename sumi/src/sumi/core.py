@@ -89,8 +89,8 @@ class StatusMixin:
         return self.host_name(inp - 1)
 
     def can_bootload(self) -> bool:
-        """The reader understands BOOTLOADER (protocol 7 and later)."""
-        return self.connected and (self.tako_version or 0) >= 7
+        """The reader speaks our protocol (BOOTLOADER is in DP's core)."""
+        return self.connected and self.tako_version == proto.PROTO_VERSION
 
     def pico_name(self, target: int) -> str:
         if target == proto.BOOT_READER:
@@ -113,9 +113,10 @@ class Core(StatusMixin):
         self.config = config
         self.loop = loop
         self.connected = False
-        self.host = None                # this computer's host index, from HELLO_ACK
-        self.tako_version = None        # the reader's protocol version, from HELLO_ACK
-        self.n_hosts = 0                # emulator positions, from HELLO_ACK
+        self.host = None                # this computer's host index, from WHOAMI
+        self.tako_version = None        # the reader's DP version, from HELLO
+        self.hello = None               # proto.Hello: firmware version and features
+        self.n_hosts = 0                # emulator positions, from WHOAMI
         self._boot_target = None        # the Pico the last BOOTLOADER asked for
         self._warned_version = None     # protocol mismatch already reported
         self.slot = None                # proto.SlotInfo
@@ -145,6 +146,7 @@ class Core(StatusMixin):
         self._lock_timer.start()        # settings can change while Sumi runs
         self._desk_request = False      # this app asked for the running change
         self._raw = {}                  # message type -> last payload (for snapshot())
+        self._pending = {}              # seq -> request() in flight
         link.message.connect(self.on_message)
         link.connected.connect(self.on_connected)
 
@@ -167,6 +169,9 @@ class Core(StatusMixin):
         return {
             "connected": self.connected, "host": self.host, "tako_version": self.tako_version,
             "n_hosts": self.n_hosts, "proto_version": proto.PROTO_VERSION,
+            "tako_fw": self.hello.version if self.hello else None,
+            "features": {proto.FEATURE_NAMES.get(f, str(f)): v
+                         for f, v in self.hello.features.items()} if self.hello else {},
             "desk": raw(proto.DESK),
             "hosts": raw(proto.HOSTS), "hosts_age": now - self.hosts_rx if self.hosts_rx else 0.0,
             "slot": raw(proto.SLOT), "slot_age": now - self.slot_rx if self.slot_rx else 0.0,
@@ -279,6 +284,7 @@ class Core(StatusMixin):
             self._warned_version = None     # a new connection may be new firmware: warn again
             self.host = None
             self.tako_version = None
+            self.hello = None
             self.desk = None
             self.hosts = []
             self._raw.clear()
@@ -289,37 +295,97 @@ class Core(StatusMixin):
             self._fetch = self._upload = None
             self._fetch_timer.stop()
             self._upload_timer.stop()
+            pending, self._pending = self._pending, {}
+            for r in pending.values():
+                r["timer"].cancel()
+                r["done"](None, "the link to Tako went down")
         self.changed.emit()
 
+    # ---- queries: one request, its replies collected --------------------------------
+    def request(self, key, payload: bytes = b"", done=None, timeout_ms: int = 2000) -> None:
+        """Send a request; done(payloads, None) with every reply's payload once the
+        last (no MORE) arrives, or done(None, why)."""
+        if not self.connected:
+            return done(None, "not connected to Tako")
+        seq = proto.next_seq()
+        old = self._pending.pop(seq, None)      # 255 requests ago: long dead
+        if old:
+            old["timer"].cancel()
+        timer = self.loop.call_later(timeout_ms / 1000, self._request_timeout, seq)
+        self._pending[seq] = {"key": key, "parts": [], "done": done, "timer": timer}
+        self.link.send(proto.encode(key, payload, seq))
+
+    def _request_timeout(self, seq):
+        r = self._pending.pop(seq, None)
+        if r:
+            r["done"](None, "Tako didn't answer")
+
+    def _on_pending(self, m) -> bool:
+        r = self._pending.get(m.seq) if m.reply else None
+        if not r or r["key"] != m.key:
+            return False
+        if m.error:
+            del self._pending[m.seq]
+            r["timer"].cancel()
+            r["done"](None, f"Tako: {proto.RESULT_TEXT.get(m.code, m.code)}")
+            return True
+        r["parts"].append(m.payload)
+        if not m.more:
+            del self._pending[m.seq]
+            r["timer"].cancel()
+            r["done"](r["parts"], None)
+        return True
+
     def on_message(self, m: proto.Message) -> None:
+        if self._on_pending(m):
+            return
+        if m.error:                         # any request that failed
+            return self._on_result(m.key, m.code)
         handler = {
-            proto.HELLO_ACK: self._on_hello_ack,
+            proto.HELLO: self._on_hello,
+            proto.WHOAMI: self._on_whoami,
             proto.SLOT: self._on_slot,
             proto.CLIP_REQUEST: self._on_clip_request,
             proto.PASTE_REQUEST: self._on_paste_request,
-            proto.SLOT_DATA: self._on_slot_data,
-            proto.RESULT: self._on_result,
+            proto.CLIP_FETCH: self._on_slot_data,
             proto.DESK: self._on_desk,
             proto.HOSTS: self._on_hosts,
             proto.STATS: self._on_stats,
             proto.HISTORY: self._on_history,
-        }.get(m.type)
+        }.get(m.key)
         if handler:
             handler(m)
+        elif m.reply:                       # "done": the replies with no payload
+            self._on_result(m.key, proto.OK)
 
-    def _on_hello_ack(self, m):
-        if len(m.payload) < 3:
+    def _on_hello(self, m):
+        h = proto.Hello.parse(m.payload)
+        if not h:
             return
-        version, host = m.payload[0], m.payload[1]
-        if version != self.tako_version or m.payload[2] != self.n_hosts:
-            self.tako_version, self.n_hosts = version, m.payload[2]
+        first = h != self.hello             # connected, or the reader changed under us
+        if first:
+            self.hello, self.tako_version = h, h.proto
             self.changed.emit()
-        # HELLO_ACK answers every heartbeat (2 s): say it once per connection.
-        if version != proto.PROTO_VERSION and version != self._warned_version:
-            self._warned_version = version
-            log.warning("Tako speaks protocol %d, this app %d", version, proto.PROTO_VERSION)
-            self.notify.emit("Sumi", f"Tako speaks protocol {version}, this app {proto.PROTO_VERSION}: "
-                             "update one of them")
+        # HELLO answers every heartbeat (2 s): say it once per connection.
+        if h.proto != proto.PROTO_VERSION and h.proto != self._warned_version:
+            self._warned_version = h.proto
+            log.warning("Tako speaks DP %d, this app %d", h.proto, proto.PROTO_VERSION)
+            self.notify.emit("Sumi", f"Tako speaks protocol {h.proto}, this app "
+                             f"{proto.PROTO_VERSION}: update one of them")
+        if first:
+            log.info("Tako firmware %s", h.version)
+            for key in (proto.WHOAMI, proto.GET_SLOT, proto.GET_DESK, proto.GET_HOSTS):
+                self.link.send(proto.encode(key))
+        elif self.host is None:             # WHOAMI's reply got lost: ask again
+            self.link.send(proto.encode(proto.WHOAMI))
+
+    def _on_whoami(self, m):
+        if len(m.payload) < 2:
+            return
+        host, n = m.payload[0], m.payload[1]
+        if n != self.n_hosts:
+            self.n_hosts = n
+            self.changed.emit()
         if host != self.host:
             self.host = host
             log.info("this computer is %s", self.host_name(host))
@@ -380,10 +446,8 @@ class Core(StatusMixin):
             msg = "Tako didn't confirm the upload"
             done(False, msg) if done else self.notify.emit("Not copied", msg)
 
-    def _on_result(self, m):
-        if len(m.payload) < 2:
-            return
-        req, code = m.payload[0], m.payload[1]
+    def _on_result(self, req, code):
+        """The outcome of a request whose reply carries no data (or failed)."""
         if req == proto.CLIP_BEGIN and self._upload:
             id_, text, done = self._upload
             self._upload = None

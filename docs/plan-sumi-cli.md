@@ -1,6 +1,6 @@
 # Plan: `sumi` the command, `sumi-ui` the tray app (WIP)
 
-> **WIP.** Drafted 2026-12-18. Decisions are folded in below. Steps 1–3 of
+> **WIP.** Drafted 2026-12-18. Decisions are folded in below. Steps 1–4 of
 > [the order of work](#order-of-work) are built.
 
 ## Why
@@ -21,8 +21,9 @@ over SSH, from scripts, and on a computer that doesn't want a tray icon.
 | `sumi pbcopy` | stdin to Tako's desk clipboard slot, like Hyper+C; only while this computer is the active host | the daemon |
 | `sumi pbpaste` | the slot to stdout | the daemon |
 | `sumi emulators` | each emulator: host number, firmware version, present / active, the computer's OS, keep-awake state | the daemon, new firmware queries |
-| `sumi hid` | the keyboards and mice plugged into the reader: VID:PID, name, interfaces, what each is used as | the daemon, new firmware query |
-| `sumi hdmi` | the HDMI matrix: answering or not, routing, EDID, current layout | the daemon (`HM_GET_DESK` exists) |
+| `sumi hid` | the keyboards and mice plugged into the reader: VID:PID, interfaces, what each is used as, reports and failed polls | the daemon, firmware 0.8.0 |
+| `sumi diag` | error counters: the reader's, the bus's, each emulator's | the daemon, firmware 0.8.0 |
+| `sumi hdmi` | the HDMI matrix: answering or not, routing, EDID, current layout | the daemon (display GET) |
 | `sumi daemon` | runs the link (below) | |
 
 Later: `sumi layout [name]` to list / switch layouts and `sumi config
@@ -70,18 +71,19 @@ wrong process.
 
 This also makes the tray optional: a machine can run just the daemon.
 
-## Firmware support needed
+## Firmware support (built with DP, 2026-12-18)
 
-| For | Needs | Today |
-|---|---|---|
-| `sumi emulators` | each emulator's firmware version | not reported: add to the bus STATUS or a new query |
-| | present / active, keep-awake | `HM_HOSTS` has the status flags |
-| | each computer's OS | the reader learns it from each Sumi's HELLO; add it to `HM_HOSTS` |
-| `sumi hid` | the list of mounted HID devices and interfaces | the reader has it (`hid_itf`); add a query |
-| `sumi hdmi` | matrix state | `HM_GET_DESK` |
-| `pbcopy` / `pbpaste` | slot upload / download | the clipboard protocol, as Hyper+C / Hyper+V use it |
+| For | Uses |
+|---|---|
+| `sumi emulators` | keep-awake GET (status flags), Tako EMULATORS (firmware version, Sumi's OS), core HELLO (the reader's version) |
+| `sumi hid` | HID devices LIST: every mounted interface, its use, reports and failed polls |
+| `sumi diag` | diagnostics COUNTERS: reader (dropped events, failed polls, bad return-line frames), each emulator (bus CRC errors, missed input frames, reports it couldn't pass on) |
+| `sumi hdmi` | display switch GET |
+| `pbcopy` / `pbpaste` | the clipboard slot, as Hyper+C / Hyper+V use it |
 
-The new queries are natural first features for `plan-device-protocol.md`.
+Emulators report their version and counters in their bus STATUS (since
+0.8.0); an older emulator shows as "firmware older than 0.8.0". The HID list
+shows VID:PID only: names would need string-descriptor reads on the reader.
 
 ## Packaging
 
@@ -109,5 +111,7 @@ The new queries are natural first features for `plan-device-protocol.md`.
    today's protocol. `emulators` has no firmware version or OS yet.
 3. **`pbcopy` / `pbpaste`**: existing protocol, through the daemon. **Done
    2026-12-18.**
-4. **`hid`, and versions and OS in `emulators`**: the new firmware queries.
+4. **`hid`, `diag`, and versions and OS in `emulators`**: the new firmware
+   queries, on DP ([plan-device-protocol.md](plan-device-protocol.md)).
+   **Built 2026-12-18**, not yet on hardware.
 5. Config and layout commands, as `plan-device-config.md` lands.

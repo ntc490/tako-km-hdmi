@@ -52,8 +52,15 @@ class FakeReader:
         self.injected = []          # (host, mods, key)
         self.boots = []             # (from host, target) BOOTLOADER requests
 
-    def to(self, host, type_, payload=b"", seq=0):
-        self.links[host].message.emit(proto.decode(proto.encode(type_, payload, seq)))
+    def to(self, host, key, payload=b"", seq=0, more=False):
+        """A reply to request seq, or (seq 0) an event."""
+        flags = (proto.F_REPLY | (proto.F_MORE if more else 0)) if seq else proto.F_EVENT
+        self.links[host].message.emit(proto.decode(proto.encode(key, payload, seq, flags)))
+
+    def result(self, host, key, seq, code):
+        flags = proto.F_REPLY | (proto.F_ERROR if code != proto.OK else 0)
+        body = bytes([code]) if code != proto.OK else b""
+        self.links[host].message.emit(proto.decode(proto.encode(key, body, seq, flags)))
 
     def slot_payload(self):
         s = self.slot
@@ -65,13 +72,14 @@ class FakeReader:
     def receive(self, host, report):
         m = proto.decode(report)
         p = m.payload
+        assert m.seq and not m.flags, "apps send only requests, numbered"
         if m.type == proto.CLIP_BEGIN:
             id_, size, crc, fmt, text_len = struct.unpack("<IIIBI", p[:17])
             if size > proto.SLOT_MAX:
-                return self.to(host, proto.RESULT, bytes([m.type, proto.TOO_BIG]))
+                return self.result(host, m.type, m.seq, proto.TOO_BIG)
             self.slot = None
             self.up = dict(host=host, id=id_, size=size, crc=crc, fmt=fmt, text_len=text_len,
-                           data=bytearray())
+                           data=bytearray(), seq=m.seq)
         elif m.type == proto.CLIP_DATA:
             u = self.up
             off = struct.unpack("<I", p[:4])[0]
@@ -83,24 +91,26 @@ class FakeReader:
                 if ok:
                     self.slot = dict(id=u["id"], data=bytes(u["data"]), crc=u["crc"], fmt=u["fmt"],
                                      text_len=u["text_len"], origin=host)
-                self.to(host, proto.RESULT, bytes([proto.CLIP_BEGIN, proto.OK if ok else proto.BAD_DATA]))
+                self.result(host, proto.CLIP_BEGIN, u["seq"], proto.OK if ok else proto.BAD_DATA)
                 for h in self.links:
                     self.to(h, proto.SLOT, self.slot_payload())
         elif m.type == proto.CLIP_FETCH:
             id_ = struct.unpack("<I", p[:4])[0]
             if not self.slot or self.slot["id"] != id_:
-                return self.to(host, proto.RESULT, bytes([m.type, proto.NO_SLOT]))
+                return self.result(host, m.type, m.seq, proto.NOT_FOUND)
             d = self.slot["data"]
             for off in range(0, len(d), proto.CHUNK):
-                self.to(host, proto.SLOT_DATA, struct.pack("<I", off) + d[off:off + proto.CHUNK])
+                self.to(host, proto.CLIP_FETCH, struct.pack("<I", off) + d[off:off + proto.CHUNK],
+                        m.seq, more=off + proto.CHUNK < len(d))
         elif m.type == proto.CLIP_CLEAR:
             self.slot = None
+            self.result(host, m.type, m.seq, proto.OK)
             for h in self.links:
                 self.to(h, proto.SLOT, self.slot_payload())
         elif m.type in (proto.APPLY_MODE, proto.RELINK):
             if self.desk["job"]:
-                return self.to(host, proto.RESULT, bytes([m.type, proto.BUSY]), m.seq)
-            self.to(host, proto.RESULT, bytes([m.type, proto.OK]), m.seq)
+                return self.result(host, m.type, m.seq, proto.BUSY)
+            self.result(host, m.type, m.seq, proto.OK)
             self.desk.update(job=proto.JOB_MODE if m.type == proto.APPLY_MODE else proto.JOB_RELINK,
                              job_mode=p[0] if m.type == proto.APPLY_MODE else -1)
             self.desk_broadcast()
@@ -110,34 +120,60 @@ class FakeReader:
                 for h in (first, first + 1):
                     k = sum(v[0] for (mm, hh), v in self.counts.items() if hh == h)
                     body += struct.pack("<IIII", k, 0, 0, 0)
-                self.to(host, proto.STATS, body)
+                self.to(host, proto.STATS, body, m.seq, more=first == 0)
         elif m.type == proto.GET_HISTORY:
             start = struct.unpack("<I", p[:4])[0]
             rows = sorted((mm, hh, v) for (mm, hh), v in self.counts.items() if mm >= start)
-            for i in range(0, max(len(rows), 1), 6):
-                part = rows[i:i + 6]
-                done = proto.HIST_DONE if i + 6 >= len(rows) else 0
-                body = struct.pack("<IBB", self.boot, done, len(part))
+            for i in range(0, max(len(rows), 1), 5):
+                part = rows[i:i + 5]
+                done = i + 5 >= len(rows)
+                body = struct.pack("<IBB", self.boot, proto.HIST_DONE if done else 0, len(part))
                 body += b"".join(struct.pack("<IBHH", mm, hh, *v) for mm, hh, v in part)
-                self.to(host, proto.HISTORY, body)
+                self.to(host, proto.HISTORY, body, m.seq, more=not done)
         elif m.type == proto.GET_DESK:
-            self.to(host, proto.DESK, self.desk_payload())
+            self.to(host, proto.DESK, self.desk_payload(), m.seq)
+        elif m.type == proto.GET_SLOT:
+            self.to(host, proto.SLOT, self.slot_payload(), m.seq)
+        elif m.type == proto.EMULATORS:
+            e = lambda present, build, os_, flags: struct.pack(
+                "<BBBBIBB", present, 0, 8 if present else 0, 0, build, os_, flags)
+            self.to(host, m.type, bytes([4]) + e(1, 0xABCD1234, 0, proto.EMU_ACTIVE)
+                    + e(1, 0xABCD1234, ord("L"), proto.EMU_ACTIVE | proto.EMU_SUMI)
+                    + e(1, 0, 0, 0) + e(0, 0, 0, 0), m.seq)
+        elif m.type == proto.HID_LIST:
+            itf = lambda d, i, kind, n, fail: struct.pack("<BBHHBBBII", d, i, 0x5AC, 0x24F,
+                                                          kind, kind, 0, n, fail)
+            self.to(host, m.type, itf(1, 0, 1, 500, 0) + itf(1, 1, 0, 0, 0) + itf(2, 0, 2, 9000, 3),
+                    m.seq, more=True)
+            self.to(host, m.type, itf(2, 1, 0, 0, 0), m.seq)
+        elif m.type == proto.DIAG_COUNTERS:
+            rows = [(0xFF, 1, 120), (0xFF, 3, 7)] + [(h, 6, 0) for h in range(4)] + \
+                   [(1, 16, 2), (1, 17, 1000), (1, 18, 1), (1, 19, 0)]
+            body = lambda rs: b"".join(struct.pack("<BBI", *r) for r in rs)
+            self.to(host, m.type, body(rows[:9]), m.seq, more=True)
+            self.to(host, m.type, body(rows[9:]), m.seq)
+        elif m.type == proto.WHOAMI:
+            self.to(host, proto.WHOAMI, bytes([host, 4]), m.seq)
         elif m.type == proto.BOOTLOADER:
             ok = p[1:5] == proto.BOOT_MAGIC and (p[0] < 4 or p[0] == proto.BOOT_READER)
             if ok:
                 self.boots.append((host, p[0]))
-            self.to(host, proto.RESULT, bytes([m.type, proto.OK if ok else proto.REFUSED]), m.seq)
+            self.result(host, m.type, m.seq, proto.OK if ok else proto.BAD_ARGS)
         elif m.type == proto.INJECT:
             chord = (p[0], p[1])
             if host != self.paste_host or not self.credits or chord not in PASTE_CHORDS:
-                return self.to(host, proto.RESULT, bytes([m.type, proto.REFUSED]))
+                return self.result(host, m.type, m.seq, proto.REFUSED)
             self.credits -= 1
             self.injected.append((host, *chord))
+            self.result(host, m.type, m.seq, proto.OK)
+
+    def hello_payload(self, version=proto.PROTO_VERSION):
+        feats = bytes([1, 1, 2, 1, 3, 1, 4, 1, 5, 1, 6, 1, 7, 1, 8, 1])
+        return bytes([version, 64, 0, 8, 0]) + struct.pack("<I", 0x1234ABCD) + bytes([8]) + feats
 
     def hello(self, host):
-        self.to(host, proto.HELLO_ACK, bytes([proto.PROTO_VERSION, host, 4]))
-        self.to(host, proto.SLOT, self.slot_payload())
-        self.to(host, proto.DESK, self.desk_payload())
+        """The app's first HELLO answered: it asks for WHOAMI, slot, desk, hosts."""
+        self.to(host, proto.HELLO, self.hello_payload(), seq=200)
 
     # Desk modes: a model of matrix.c's job and status (routing table per mode).
     ROUTES = {0: (1, 2), 1: (3, 2), 2: (2, 1)}
@@ -278,10 +314,10 @@ def main():
     assert reader.slot["fmt"] == proto.TEXT_ASCII and reader.slot["data"] == b"tap tap"
     current[0] = 1
     n0 = len(reader.injected)
-    held = []                                             # SLOT_DATA held back
+    held = []                                             # FETCH replies held back
     real_to = reader.to
-    reader.to = lambda h, t, p=b"", seq=0: held.append((h, t, p, seq)) if t == proto.SLOT_DATA \
-        else real_to(h, t, p, seq)
+    reader.to = lambda h, t, p=b"", seq=0, more=False: held.append((h, t, p, seq, more)) \
+        if t == proto.CLIP_FETCH else real_to(h, t, p, seq, more)
     reader.hyper_v(1); reader.hyper_v(1)                  # second tap while downloading
     reader.to = real_to
     for args in held:
@@ -437,10 +473,10 @@ def main():
     # 12. A protocol mismatch is reported once, not on every heartbeat.
     n0 = len(notes)
     for _ in range(5):
-        reader.to(0, proto.HELLO_ACK, bytes([3, 0, 4]))
+        reader.to(0, proto.HELLO, reader.hello_payload(3), seq=200)
     assert len(notes) == n0 + 1 and "protocol 3" in notes[-1][2], notes[n0:]
     apps[0].link.connected.emit(False); apps[0].link.connected.emit(True)
-    reader.to(0, proto.HELLO_ACK, bytes([3, 0, 4]))
+    reader.to(0, proto.HELLO, reader.hello_payload(3), seq=200)
     assert len(notes) == n0 + 2
     reader.hello(0)
     print("ok  protocol mismatch: one notification per connection")
@@ -467,7 +503,7 @@ def main():
     assert reader.boots[-1] == (1, proto.BOOT_READER) and "power port" in notes[-1][2]
     apps[0].bootloader(1)                                   # host 2's emulator, from host 1
     assert "appears on host 2" in notes[-1][2], notes[-1]
-    reader.to(1, proto.HELLO_ACK, bytes([6, 1, 4]))         # an older reader
+    reader.to(1, proto.HELLO, reader.hello_payload(2), seq=200)   # another protocol
     w.refresh()
     assert not apps[1].can_bootload() and w.firmware.isHidden()
     reader.hello(1)
@@ -543,6 +579,20 @@ def test_daemon(app, reader, apps, payload, entry):
     assert rc == 0 and [e["host"] for e in em] == [1, 2, 3, 4], out
     assert em[0]["name"] == "ThinkPad" and em[0]["selected"] and em[1]["this"] and em[1]["kept_awake"]
     assert em[2]["present"] and not em[2]["active"] and not em[3]["present"]
+    assert em[1]["firmware"] == "0.8.0+abcd1234" and em[1]["sumi_os"] == "L" and em[0]["sumi_os"] is None
+    rc, out = run(cli_out, "emulators")
+    assert "reader firmware 0.8.0+1234abcd" in out and "firmware 0.8.0+abcd1234" in out, out
+    rc, out = run(cli_out, "hid", "--json")
+    hid = json.loads(out)
+    assert rc == 0 and len(hid) == 4 and hid[2]["kind"] == "mouse" and hid[2]["failed_polls"] == 3, out
+    rc, out = run(cli_out, "hid")
+    assert "05ac:024f  mouse" in out, out
+    rc, out = run(cli_out, "diag", "--json")
+    dg = json.loads(out)
+    assert rc == 0 and len(dg) == 10 and {"source": "emulator 2", "counter": "input_gaps", "value": 1} in dg
+    rc, out = run(cli_out, "diag")
+    assert "failed_polls" in out and "emulator 2" in out, out
+    print("ok  CLI: emulators with firmware, hid, diag (replies over several reports)")
     rc, out = run(cli_out, "hdmi")
     assert rc == 0 and "Out 1 (central)" in out, out
     with ipc.Client() as c:

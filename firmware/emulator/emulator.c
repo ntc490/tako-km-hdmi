@@ -111,6 +111,7 @@ static uint32_t host_lock_ms = HOST_LOCK_MS;
 static bool     lock_set = false;              // host_lock_ms came from LOCK_TIME
 static bool     in_session = false;
 static uint8_t  session_why = TAKO_WHY_NONE;   // reported in STATUS
+static uint32_t hid_drops;                      // reports lost before the host (DIAG_HID_DROPS)
 static uint16_t keepalive_count = 0;
 static bool     keepalive_any = false;
 static uint8_t  join_presses = 0;
@@ -156,8 +157,10 @@ static uint8_t  kbd_q_head, kbd_q_tail;                // single core; no lockin
 static void kbd_push(const uint8_t *r) {
     if ((uint8_t)(kbd_q_head - kbd_q_tail) == KBD_Q_LEN) {
         // Full (host not polling?). Keep the NEWEST state: overwrite the last
-        // queued snapshot, so whatever is finally sent reflects reality.
+        // queued snapshot, so whatever is finally sent reflects reality. The
+        // overwritten one is lost (a quick press can vanish): count it.
         memcpy(kbd_q[(uint8_t)(kbd_q_head - 1) & (KBD_Q_LEN - 1)], r, TAKO_KBD_LEN);
+        hid_drops++;
         return;
     }
     memcpy(kbd_q[kbd_q_head & (KBD_Q_LEN - 1)], r, TAKO_KBD_LEN);
@@ -252,7 +255,7 @@ static void ret_task(void) {
 // ------------------------------------------------------------- Sumi link ----
 // Vendor HID interface (64-byte reports, tako_host_proto.h). OUT reports from
 // the app go to the reader as MSG_HOST frames on the return line; MSG_HOST
-// frames from the reader become IN reports. HM_ECHO is answered here, for
+// frames from the reader become IN reports. DP core PING is answered here, for
 // tools/hid_loopback.py. A full queue drops (and counts) reports: the app
 // retries what matters (uploads are CRC-checked end to end).
 #define VQ_LEN 16                                      // power of two
@@ -269,12 +272,19 @@ static void vendor_in_push(const uint8_t *buf, uint16_t len) {
 }
 
 static void vendor_out(const uint8_t *buf, uint16_t len) {     // from the app
-    if (len < HM_HDR_LEN) return;
+    if (len < DP_HDR_LEN) return;
     v_out++;
-    if (buf[0] == HM_ECHO) { vendor_in_push(buf, len); return; }
-    uint8_t n = buf[3];
-    if (n > HM_MAX_PAYLOAD || HM_HDR_LEN + n > len) return;    // malformed
-    ret_frame(TAKO_MSG_HOST, buf, (uint8_t)(HM_HDR_LEN + n));
+    uint8_t n = buf[DP_LEN];
+    if (n > HM_MAX_PAYLOAD || DP_HDR_LEN + n > len) return;     // malformed
+    if (buf[DP_FEATURE] == DP_FEAT_CORE && buf[DP_COMMAND] == DP_CORE_PING &&
+        !(buf[DP_FLAGS] & DP_F_REPLY)) {                        // answered here
+        uint8_t r[VENDOR_REPORT];
+        memcpy(r, buf, DP_HDR_LEN + n);
+        r[DP_FLAGS] = DP_F_REPLY;
+        vendor_in_push(r, (uint16_t)(DP_HDR_LEN + n));
+        return;
+    }
+    ret_frame(TAKO_MSG_HOST, buf, (uint8_t)(DP_HDR_LEN + n));
 }
 
 static void vendor_flush(void) {
@@ -318,7 +328,26 @@ static uint8_t read_addr(void) {
 }
 
 // ------------------------------------------------------------- link test ----
-static uint16_t bus_crc_err, bus_frames_ok;        // bus RX quality, reported in PONGs
+static uint32_t bus_crc_err, bus_frames_ok;        // bus RX quality: PONGs and STATUS
+static uint32_t input_gaps;                        // for STATUS (DIAG_INPUT_GAPS)
+static uint8_t  input_seq;                         // the last KBD/MOUSE seq seen
+static bool     input_seq_seen;
+
+// KBD/MOUSE frames carry a trailing seq, counting frames to this emulator:
+// 0 on the reader's first after it boots, then 1..255 round and round. A jump
+// means frames lost on the bus (or dropped by our parser).
+static void input_seq_check(uint8_t seq) {
+    if (seq != 0 && input_seq_seen) {
+        uint8_t want = input_seq == 255 ? 1 : (uint8_t)(input_seq + 1);
+        uint32_t missed = ((uint32_t)seq + 255u - want) % 255u;   // over the 1..255 cycle
+        if (missed) {
+            input_gaps += missed;
+            LOG("[bus] %lu input frame(s) missed\n", (unsigned long)missed);
+        }
+    }
+    input_seq = seq;
+    input_seq_seen = true;
+}
 
 static void bus_pong(const uint8_t *pl, uint8_t len) {
     if (len > TAKO_PING_MAX) len = TAKO_PING_MAX;
@@ -388,8 +417,14 @@ static void handle_frame(uint8_t addr, uint8_t type, const uint8_t *pl, uint8_t 
         return;
     }
 
+    if (type == TAKO_MSG_KBD && len > TAKO_KBD_LEN) input_seq_check(pl[TAKO_KBD_LEN]);
+    if (type == TAKO_MSG_MOUSE && len > TAKO_MOUSE_LEN) input_seq_check(pl[TAKO_MOUSE_LEN]);
+
     // If the host is suspended, wake it first; this report will follow shortly.
-    if (tud_suspended()) { tud_remote_wakeup(); LOG("[usb] wake\n"); return; }
+    if (tud_suspended()) {
+        if (type == TAKO_MSG_KBD || type == TAKO_MSG_MOUSE) hid_drops++;
+        tud_remote_wakeup(); LOG("[usb] wake\n"); return;
+    }
 
     // The reader normalises both layouts (see tako_proto.h). Frames can arrive
     // faster than the host polls us (a 1 kHz mouse vs. our 1 ms endpoint, with
@@ -483,6 +518,10 @@ static void status_task(uint32_t now) {
         .tap_age_s = !keepalive_any ? 0xFFFF : (uint16_t)(tap_age > 0xFFFE ? 0xFFFE : tap_age),
         .leave_in_s = (uint16_t)(in_session && idle < limit ? (limit - idle) / 1000 : 0),
         .lock_s = (uint16_t)(host_lock_ms / 1000),
+        .fw_major = TAKO_FW_MAJOR, .fw_minor = TAKO_FW_MINOR, .fw_patch = TAKO_FW_PATCH,
+        .fw_build = TAKO_FW_BUILD,
+        .bus_crc_err = bus_crc_err, .bus_frames = bus_frames_ok,
+        .input_gaps = input_gaps, .hid_drops = hid_drops,
     };
     ret_frame(TAKO_MSG_STATUS, (const uint8_t *)&st, sizeof st);
 }
