@@ -5,7 +5,7 @@ version = "0.1.0"
 description = "Command line and tray app for the Tako KM switch"
 requires-python = ">=3.11"
 license = "GPL-3.0-or-later"
-dependencies = ["hidapi>=0.14"]
+dependencies = ["hidapi>=0.14", "pyobjc-framework-Cocoa; sys_platform == 'darwin'"]   # macOS clipboard
 
 [project.optional-dependencies]
 ui = ["PySide6>=6.6"]          # the tray app, sumi-ui: pip install -e '.[ui]'

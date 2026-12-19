@@ -8,6 +8,7 @@ checks the app side of the protocol, not the firmware itself.
     sumi/.venv/bin/python sumi/tests/test_flow.py
 """
 
+import asyncio
 import os
 import struct
 import sys
@@ -19,22 +20,18 @@ import tempfile                                                 # noqa: E402
 os.environ["SUMI_DATA_DIR"] = tempfile.mkdtemp(prefix="sumi-test-")   # pedometer db
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
-from PySide6.QtCore import QObject, Signal                      # noqa: E402
 from PySide6.QtWidgets import QApplication                      # noqa: E402
 
-from sumi import app as sumi_app, clipboard, paste, proto, tray  # noqa: E402
+from sumi import clipboard, core, paste, proto, tray            # noqa: E402
 
 PASTE_CHORDS = {(proto.MOD_LCTRL, proto.KEY_V), (proto.MOD_LGUI, proto.KEY_V),
                 (proto.MOD_LCTRL | proto.MOD_LSHIFT, proto.KEY_V),
                 (proto.MOD_LCTRL, proto.KEY_Y), (proto.MOD_LSHIFT, proto.KEY_INSERT)}
 
 
-class FakeLink(QObject):
-    message = Signal(object)
-    connected = Signal(bool)
-
+class FakeLink:
     def __init__(self, reader, host):
-        super().__init__()
+        self.message, self.connected = core.Signal(), core.Signal()
         self.reader, self.host = reader, host
 
     def send(self, report):
@@ -200,11 +197,16 @@ listener {
 """
 
 
+LOOP = asyncio.new_event_loop()                     # the core's timers run here
+asyncio.set_event_loop(LOOP)
+
+
 def wait(app, ms):
+    """Run the core's loop and Qt's for ms."""
     end = time.monotonic() + ms / 1000
     while time.monotonic() < end:
         app.processEvents()
-        time.sleep(0.005)
+        LOOP.run_until_complete(asyncio.sleep(0.005))
 
 
 def main():
@@ -228,7 +230,7 @@ def main():
     for h in (0, 1):
         link = FakeLink(reader, h)
         reader.links[h] = link
-        s = sumi_app.Sumi(link, {"hosts": {"1": "ThinkPad"}})
+        s = core.Core(link, {"hosts": {"1": "ThinkPad"}}, LOOP)
         s.notify.connect(lambda t, x, h=h: notes.append((h, t, x)))
         link.connected.emit(True)
         reader.hello(h)
@@ -474,7 +476,106 @@ def main():
     # 14. The pedometer report: buckets, "no data" outside what Sumi saw,
     #     per-day comparison, the host split.
     test_report()
+
+    # 15. The daemon: host 2's core behind a socket, the tray's RemoteSumi and
+    #     the CLI as clients.
+    test_daemon(app, reader, apps, payload, entry)
     print("all passed")
+
+
+def test_daemon(app, reader, apps, payload, entry):
+    import contextlib
+    import concurrent.futures
+    import io
+    import json
+    from sumi import cli, daemon, ipc, remote
+    sock = os.path.join(tempfile.mkdtemp(prefix="sumi-sock-"), "sumi.sock")
+    os.environ["SUMI_SOCKET"] = sock
+    shown = []
+    daemon.desktop_notify = lambda t, x: shown.append((t, x))
+    d = daemon.Daemon(apps[1], path=ipc.socket_path())
+    LOOP.run_until_complete(d.start())
+    pool = concurrent.futures.ThreadPoolExecutor(1)
+
+    def run(fn, *a, **kw):
+        """A blocking client call, on a thread, while the loops run here."""
+        fut = pool.submit(fn, *a, **kw)
+        while not fut.done():
+            wait(app, 10)
+        return fut.result()
+
+    def cli_out(*argv):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = cli.main(list(argv))
+        return rc, buf.getvalue()
+
+    # The tray's view: state pushed on connect, actions sent back.
+    r = remote.RemoteSumi({"hosts": {"1": "ThinkPad"}}, path=sock)
+    seen = []
+    r.changed.connect(lambda: seen.append(1))
+    r.connect_daemon()
+    for _ in range(100):
+        if r.daemon_up and r.host is not None:
+            break
+        wait(app, 10)
+    assert r.daemon_up and r.connected and r.host == 1 and r.n_hosts == 4
+    assert r.desk == apps[1].desk and r.hosts == apps[1].hosts and r.sound == apps[1].sound
+    assert tray.status_text(r) == "Tako: this is host 2"
+    sent = []
+    real_send = apps[1].link.send
+    apps[1].link.send = lambda rep: (sent.append(proto.decode(rep)), real_send(rep))
+    r.set_awake(0, True); wait(app, 50)
+    assert sent[-1].type == proto.SET_AWAKE and sent[-1].payload == bytes([0, 1])
+    apps[1].link.send = real_send
+    n = len(seen)
+    reader.to(1, proto.HOSTS, payload); wait(app, 50)       # a change reaches the tray
+    assert len(seen) > n
+    notes = []                                              # the tray shows notifications
+    r.notify.connect(lambda t, x: notes.append((t, x)))
+    apps[1].notify.emit("Desk", "test"); wait(app, 50)
+    assert notes == [("Desk", "test")] and shown == []
+    print("ok  daemon: the tray's view, its actions, pushed changes and notifications")
+
+    # The CLI.
+    rc, out = run(cli_out, "emulators", "--json")
+    em = json.loads(out)["emulators"]
+    assert rc == 0 and [e["host"] for e in em] == [1, 2, 3, 4], out
+    assert em[0]["name"] == "ThinkPad" and em[0]["selected"] and em[1]["this"] and em[1]["kept_awake"]
+    assert em[2]["present"] and not em[2]["active"] and not em[3]["present"]
+    rc, out = run(cli_out, "hdmi")
+    assert rc == 0 and "Out 1 (central)" in out, out
+    with ipc.Client() as c:
+        pass                                                # just connects
+    def pb(cmd, **kw):
+        with ipc.Client() as c:
+            try:
+                return c.call(cmd, **kw)
+            except ipc.DaemonError as e:
+                return str(e)
+    assert "isn't the active host" in run(pb, "pbcopy", text="nope")
+    sel = bytes([1, 4]) + entry(proto.HS_REPORTING) + entry(
+        proto.HS_REPORTING | proto.HS_SUMI | proto.ST_MOUNTED | proto.ST_SELECTED) + entry(0) + entry(0) + bytes([1])
+    reader.to(1, proto.HOSTS, sel)                          # host 2 now has the keyboard
+    res = run(pb, "pbcopy", text="from the shell ✓")
+    assert res["ok"] and reader.slot and reader.slot["text_len"] == len("from the shell ✓"), res
+    apps[1].cache.clear()                                   # force a download
+    assert run(pb, "pbpaste")["text"] == "from the shell ✓"
+    apps[1].clear_slot()
+    assert run(pb, "pbpaste") == "Tako's clipboard is empty"
+    print("ok  daemon: CLI emulators, hdmi, pbcopy (active host only), pbpaste")
+
+    # The daemon going away: the tray notices, the CLI says so.
+    LOOP.run_until_complete(d.stop())
+    for _ in range(100):
+        if not r.daemon_up:
+            break
+        wait(app, 10)
+    assert not r.daemon_up and tray.status_text(r) == "Sumi daemon not running"
+    rc = run(lambda: cli.main(["hdmi"]))
+    assert rc == 1
+    pool.shutdown()
+    print("ok  daemon: stopped, the tray and the CLI say so")
 
 
 def test_report():

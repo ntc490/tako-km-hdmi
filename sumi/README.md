@@ -90,10 +90,52 @@ Needs Python 3.11+, and on Linux `wl-clipboard` (Wayland).
 ```
 cd sumi
 python3 -m venv .venv
-.venv/bin/pip install -e '.[ui]'    # without [ui]: the command line only, no Qt
-.venv/bin/sumi-ui                   # the tray app; -v for debug logging
-.venv/bin/sumi stats                # the command line
+.venv/bin/pip install -e '.[ui]'    # without [ui]: the daemon and command line only, no Qt
+.venv/bin/sumi daemon               # the link to Tako; -v for debug logging
+.venv/bin/sumi-ui                   # the tray app, in another terminal
+.venv/bin/sumi emulators            # the command line
 ```
+
+Three pieces:
+
+- **`sumi daemon`** is the only process that talks to Tako: Hyper+C / Hyper+V,
+  keep-awake, the pedometer history. One per computer. Without it, nothing
+  works; the tray says "Sumi daemon not running".
+- **`sumi-ui`** is the tray icon and window, a client of the daemon.
+  Optional: a computer can run just the daemon.
+- **`sumi`** commands talk to the daemon too (`stats` and `tui` read the
+  history directly and need nothing running):
+
+  ```sh
+  sumi emulators          # each computer on Tako: present, active, kept awake
+  sumi hdmi               # the matrix: mode, what each screen shows
+  sumi mode thinkpad      # change the desk mode (no name: show it)
+  echo hi | sumi pbcopy   # into Tako's clipboard (this computer must have the keyboard)
+  sumi pbpaste            # Tako's clipboard to stdout
+  sumi awake 2 on         # keep host 2 awake while it isn't selected
+  sumi sound off          # the reader's beeps
+  sumi clear              # empty Tako's clipboard
+  sumi bootloader reader  # or 1-4: reboot a Pico into its bootloader
+  ```
+
+  `--json` on any of them for scripts.
+
+**Start the daemon with the session**, as a service:
+
+- **Linux (systemd):**
+  ```sh
+  mkdir -p ~/.config/systemd/user
+  sed "s|@SUMI@|$PWD/.venv/bin/sumi|" platform/sumi.service > ~/.config/systemd/user/sumi.service
+  systemctl --user daemon-reload && systemctl --user enable --now sumi
+  journalctl --user -u sumi -f       # its log
+  ```
+- **macOS (launchd):**
+  ```sh
+  sed "s|@SUMI@|$PWD/.venv/bin/sumi|" platform/sumi.plist > ~/Library/LaunchAgents/sumi.plist
+  launchctl load ~/Library/LaunchAgents/sumi.plist
+  ```
+
+Start `sumi-ui` however you start other tray apps (Niri: `spawn-at-startup`).
 
 - **Linux:** install the udev rule once, so your session can open Tako's
   vendor interface: `sudo cp platform/70-tako-sumi.rules /etc/udev/rules.d/ &&
@@ -126,9 +168,9 @@ small, separate pieces:
 
 | | Linux | macOS |
 |---|---|---|
-| Clipboard | `wl-clipboard` (clipboard.py) | Qt's clipboard |
+| Clipboard | `wl-clipboard` (clipboard.py) | AppKit's NSPasteboard (pyobjc) |
 | Lock time | hypridle / swayidle (locktime.py) | screen saver, `pmset`, `sysadminctl` |
-| Notifications | `notify-send` (keeps the tray icon still) | Qt |
+| Notifications | `notify-send` (keeps the tray icon still) | the tray (Qt), or `osascript` from the daemon |
 | Window placement | the Niri rule above | under the menu-bar icon (popover.py) |
 | Light / dark | the xdg portal's color-scheme, via Qt's `xdgdesktopportal` theme (theme.py) | native |
 | Paste chord | from the focused app via `niri msg` (paste.py) | Cmd+V |
@@ -141,7 +183,8 @@ Hyper+C / Hyper+V; `python -m sumi.locktime`.
 
 Every computer runs Sumi from its own git checkout. The install above is
 editable (`pip install -e .` points the venv at `src/`), so updating is just
-`git pull` and restarting Sumi, on any platform. Run `.venv/bin/pip install -e '.[ui]'`
+`git pull` and restarting the daemon and the tray (`systemctl --user restart
+sumi`), on any platform. Run `.venv/bin/pip install -e '.[ui]'`
 again only when `pyproject.toml` gains a dependency or a command; rebuild the
 venv if Python itself is upgraded under it. On Linux, copy the udev rule again
 if `platform/70-tako-sumi.rules` changes. Firmware is separate: Sumi warns once

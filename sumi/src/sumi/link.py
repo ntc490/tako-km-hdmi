@@ -8,6 +8,9 @@ the moment they're queued (no waiting for a read to time out), paced: the
 emulator relays them onto a 1 Mbaud return line, so they mustn't arrive faster
 than one per ~1 ms; 2 ms keeps a margin (~28 KB/s of upload). It also sends
 the HELLO heartbeat every 2 s.
+
+No Qt: `message` and `connected` fire on the link's own thread. The daemon
+passes them to its event loop (daemon.py).
 """
 
 import collections
@@ -16,9 +19,8 @@ import sys
 import threading
 import time
 
-from PySide6.QtCore import QThread, Signal
-
 from . import proto
+from .core import Signal
 
 # Linux: hidapi's hidraw backend. The default `hid` module there is the libusb
 # backend, which detaches the kernel driver: the emulator's keyboard would vanish.
@@ -47,14 +49,14 @@ def find_path():
     return None
 
 
-class HidLink(QThread):
-    """Emits `message` for every report from Tako and `connected` on changes."""
-
-    message = Signal(object)        # proto.Message
-    connected = Signal(bool)
+class HidLink(threading.Thread):
+    """Emits `message` (proto.Message) for every report from Tako and
+    `connected` (bool) on changes, from its own thread."""
 
     def __init__(self):
-        super().__init__()
+        super().__init__(name="sumi-link", daemon=True)
+        self.message = Signal()
+        self.connected = Signal()
         self._out = collections.deque()
         self._cv = threading.Condition()
         self._stop = threading.Event()
@@ -71,7 +73,8 @@ class HidLink(QThread):
         self._stop.set()
         with self._cv:
             self._cv.notify()
-        self.wait(2000)
+        if self.is_alive():
+            self.join(2)
 
     def run(self) -> None:
         last_error = None

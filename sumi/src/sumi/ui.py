@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (c) 2026 Nathan Crapo
-"""The tray app: the `sumi-ui` script.
+"""The tray app: the `sumi-ui` script. A client of the daemon (`sumi daemon`),
+which has to be running for it to show anything but "not running".
 
 Config (optional): ~/.config/sumi/config.toml
     [hosts]                 # names for Tako's host numbers (Hyper+H 1..4)
@@ -21,9 +22,8 @@ from PySide6.QtCore import QSocketNotifier
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
 from . import theme
-from .app import Sumi
 from .config import load_config
-from .link import HidLink
+from .remote import RemoteSumi
 from .tray import Tray
 
 def quit_on_signals(app) -> None:
@@ -79,11 +79,9 @@ def main() -> int:
         logging.warning("no system tray found (Waybar needs a \"tray\" module); "
                         "running without an icon")
 
-    link = HidLink()
-    sumi = Sumi(link, config)
+    sumi = RemoteSumi(config)
     tray = Tray(sumi)  # noqa: F841 (kept alive)
-    link.start()
-    app.aboutToQuit.connect(link.stop)
+    sumi.connect_daemon()
     return app.exec()
 
 

@@ -1,7 +1,7 @@
 # Plan: `sumi` the command, `sumi-ui` the tray app (WIP)
 
-> **WIP.** Drafted 2026-12-18. Decisions are folded in below. Step 1 of
-> [the order of work](#order-of-work) is built.
+> **WIP.** Drafted 2026-12-18. Decisions are folded in below. Steps 1–3 of
+> [the order of work](#order-of-work) are built.
 
 ## Why
 
@@ -104,6 +104,10 @@ The new queries are natural first features for `plan-device-protocol.md`.
    for the tray. **Done 2026-12-18.**
 2. **Split out the daemon** and the socket API; the tray becomes a client.
    The big step: the clipboard and keep-awake logic moves out of the Qt app.
-3. **`pbcopy` / `pbpaste`**: existing protocol, through the daemon.
-4. **`emulators`, `hid`, `hdmi`**: the new firmware queries.
+   **Done 2026-12-18** (`core.py`, `daemon.py`, `ipc.py`, `remote.py`), with
+   `emulators`, `hdmi`, `mode`, `awake`, `sound`, `clear` and `bootloader` on
+   today's protocol. `emulators` has no firmware version or OS yet.
+3. **`pbcopy` / `pbpaste`**: existing protocol, through the daemon. **Done
+   2026-12-18.**
+4. **`hid`, and versions and OS in `emulators`**: the new firmware queries.
 5. Config and layout commands, as `plan-device-config.md` lands.

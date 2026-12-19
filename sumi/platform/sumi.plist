@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Sumi daemon as a launchd agent (macOS). Install:
+       sed "s|@SUMI@|$PWD/.venv/bin/sumi|" platform/sumi.plist > ~/Library/LaunchAgents/sumi.plist
+       launchctl load ~/Library/LaunchAgents/sumi.plist
+     Logs: /tmp/sumi.log -->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>sumi</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>@SUMI@</string>
+        <string>daemon</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>StandardOutPath</key>
+    <string>/tmp/sumi.log</string>
+    <key>StandardErrorPath</key>
+    <string>/tmp/sumi.log</string>
+</dict>
+</plist>

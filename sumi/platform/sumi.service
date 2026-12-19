@@ -1,0 +1,19 @@
+# Sumi daemon as a systemd user service (Linux). Install:
+#   mkdir -p ~/.config/systemd/user
+#   sed "s|@SUMI@|$PWD/.venv/bin/sumi|" platform/sumi.service > ~/.config/systemd/user/sumi.service
+#   systemctl --user daemon-reload && systemctl --user enable --now sumi
+# Logs: journalctl --user -u sumi -f
+[Unit]
+Description=Sumi: the link to the Tako KM switch
+# Needs the graphical session: notifications, and wl-copy / wl-paste reach
+# the compositor through WAYLAND_DISPLAY.
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=@SUMI@ daemon
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=graphical-session.target

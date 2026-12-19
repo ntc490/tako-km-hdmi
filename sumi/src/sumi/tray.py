@@ -60,6 +60,8 @@ def _ago(s: int) -> str:
 
 # ---- status texts, shared by the menu and the popover ------------------------------
 def status_text(s) -> str:
+    if not getattr(s, "daemon_up", True):
+        return "Sumi daemon not running"
     if not s.connected:
         return "Tako: not connected"
     if s.host is None:
