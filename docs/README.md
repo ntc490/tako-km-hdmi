@@ -73,6 +73,10 @@ video matrix.
 | [plan-next.md](plan-next.md) | Next: keep-awake status (built), pedometer, programmable desk layout, lock all, and the whole backlog |
 | [plan-clipboard-history.md](plan-clipboard-history.md) | **WIP**: clipboard history in Sumi (Jumpcut-style cycling with Hyper+B); open questions to settle before building |
 | [plan-enclosure.md](plan-enclosure.md) | **WIP**: enclosure: all connectors on the back, lights / buttons / piezo in front, DIY-first with an optional PCB |
+| [plan-device-protocol.md](plan-device-protocol.md) | **WIP**: Sumi's protocol as a standalone one: a small core, optional features, usable by Tako, the Kubocho and other gadgets |
+| [plan-firmware-update.md](plan-firmware-update.md) | **WIP**: one package updates the reader and every emulator from Sumi, through a small loader on each Pico |
+| [plan-device-config.md](plan-device-config.md) | **WIP**: settings on Tako (layouts, Tako-wide settings) vs. in Sumi's config; layouts drive Hyper+H h/l and the HDMI matrix |
+| [plan-sumi-cli.md](plan-sumi-cli.md) | **WIP**: `sumi` becomes a CLI (stats, pbcopy, emulators, hid, hdmi) over a per-computer daemon; the tray becomes `sumi-ui` |
 
 ## Status
 
