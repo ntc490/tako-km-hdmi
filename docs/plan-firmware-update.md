@@ -1,8 +1,7 @@
 # Plan: one-package firmware updates from Sumi (WIP)
 
 > **WIP: not ready to build.** Drafted 2026-12-18 so the design isn't lost.
-> Most decisions are made (see [Decided](#decided)); a few are still
-> [open](#open-questions). This would be the "firmware update" feature of the
+> The decisions are made (see [Decided](#decided)). This would be the "firmware update" feature of the
 > [standalone device protocol](plan-device-protocol.md).
 
 ## Why
@@ -37,9 +36,10 @@ Sumi ──USB──► emulator (this computer) ──return line──► read
    When an emulator has the whole image and its checksum matches, the reader
    tells it to install, and it reboots into the loader (below).
 4. **Wait for the emulators.** Each emulator comes back up and reports its
-   new version in its status. An emulator that doesn't (unplugged, powered
-   off) is reported, not fatal: it can be updated later (see
-   [open question 1](#open-questions)).
+   new version in its status. Every fitted emulator is updated, whatever its
+   computer is doing: emulators run on Tako's own 5 V rail and sit on the bus
+   even when their computer is off, asleep or unplugged. Only a Pico that
+   isn't on Tako at all misses it (see [Gotchas](#gotchas)).
 5. **The reader goes last.** It reboots into its loader, which installs the
    staged reader image. The reader comes back up on the new version and Sumi
    reconnects.
@@ -112,8 +112,11 @@ needed; no signing.
   version and the reader the old. Either the bus protocol stays backward
   compatible across one version, or the package says which order is safe.
   The "minimum version to install over" field catches the cases that aren't.
-- **An emulator that's unplugged or off** misses the broadcast; see
-  [open question 1](#open-questions).
+- **An emulator that wasn't on Tako during the update** (a Pico pulled out,
+  or a spare swapped in later) stays on its older version. Nothing updates it
+  automatically: Sumi shows it as out of date, and you update it by hand, by
+  running the update again or with BOOTSEL and a `.uf2`. (A brand-new Pico
+  needs the loader by BOOTSEL first anyway.)
 - **The first install is still by hand.** Every Pico needs the loader and a
   loader-aware app flashed once with BOOTSEL. After that, everything goes
   through packages.
@@ -155,16 +158,4 @@ needed; no signing.
 - **One path for everything:** every Pico is updated through the reader, even
   the emulator on the computer doing the update. One path to build and test.
 - **QMK devices (the Kubocho):** later, if ever.
-
-## Open questions
-
-1. **Catching up an emulator that missed the update.** Say emulator 3's
-   computer is off during an update: the other Picos move to 1.3, emulator 3
-   stays on 1.2. When it comes back, how does it get 1.3?
-   - **Automatically:** the reader still has the package in its staging area,
-     notices emulator 3 reporting 1.2, and sends it the image over the bus on
-     its own. Costs nothing extra in flash.
-   - **On request:** Sumi shows "emulator 3 is out of date", and you run the
-     update again.
-
-   Suggestion: automatic, with Sumi showing it happening.
+- **A Pico that missed an update is updated by hand,** never automatically.
